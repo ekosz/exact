@@ -1,6 +1,8 @@
 // The Linux build's desktop entry (LLP 1133.023 D3, D17): the app, and the
 // manifest's `shortcuts` as its `Actions`, each running the app with its
 // location as the first argument, which the host's `launch_location` reads.
+// `Path` is the app's directory: the host reads assets from its working
+// directory unless `EXACT_ASSETS` names another, and a launcher's is `$HOME`.
 // The format is the Desktop Entry Specification's
 // (https://specifications.freedesktop.org/desktop-entry-spec/latest/):
 // the Exec key's quoting and `%` escape, and an action's group named
@@ -34,6 +36,7 @@ export function desktopEntry(app, binary) {
   const ids = actionIds(items);
   const name = app.displayName ?? app.manifest.app?.name ?? app.manifest.name ?? app.id;
   const lines = ['[Desktop Entry]', 'Type=Application', `Name=${value(name)}`, `Exec=${value(execArgument(binary))}`, 'Terminal=false', 'StartupNotify=true'];
+  if (app.dir) lines.push(`Path=${value(app.dir)}`);
   if (app.id) lines.push(`StartupWMClass=${value(app.id)}`);
   if (items.length) lines.push(`Actions=${ids.join(';')};`);
   items.forEach((item, i) => {
