@@ -17,6 +17,7 @@ mod height_binding;
 mod hit_slop;
 mod holds;
 mod image;
+mod kept_rows;
 mod list_rows;
 mod live;
 mod media_rules;

@@ -290,7 +290,16 @@ impl Gpu {
         );
         for op in &drawing.ops {
             match op {
-                Op::Scene(scene) => self.scene.append(scene, Some(offset)),
+                Op::Scene(scene) => {
+                    // vello's `append` replaces the scene's flags with the fragment's.
+                    // A glyph run leaves its transform current and sets the flag that
+                    // makes the next draw state its own. An empty fragment after it
+                    // would clear that flag, and the next clip would take the glyphs'
+                    // transform.
+                    let flags = self.scene.encoding().flags;
+                    self.scene.append(scene, Some(offset));
+                    self.scene.encoding_mut().flags |= flags;
+                }
                 Op::Push(layer) => self.push_recorded(match layer {
                     backdrop::Layer::Clip(rule, t, p) => {
                         backdrop::Layer::Clip(*rule, offset * *t, p.clone())
