@@ -49,4 +49,17 @@ fn an_iframe_no_reader_shows_is_said_once_in_the_journal() {
     // A later frame does not say it again, nor does the second iframe.
     p.frame();
     assert_eq!(said(&p), 1, "{}", journal(&p));
+
+    // A replaced host starts a fresh journal and says it once again.
+    let reloaded = contract::compile(
+        r#"component App
+  view
+    iframe src="https://example.com/" width=300 height=100
+"#,
+    )
+    .unwrap();
+    p.reload(&reloaded.encode(), ()).unwrap();
+    p.frame();
+    p.frame();
+    assert_eq!(said(&p), 1, "{}", journal(&p));
 }
