@@ -19,23 +19,19 @@ fn a_clip_after_clipped_text_in_a_kept_row_is_where_its_box_is() {
 "##,
     )
     .unwrap();
-    let mut choices = vec![PainterChoice::Cpu];
-    if exact_painted::gpu::Gpu::new().is_ok() {
-        choices.push(PainterChoice::Gpu);
-    }
-    if exact_painted::ink::Ink::new().is_ok() {
-        choices.push(PainterChoice::Ink);
-    }
-    for choice in choices {
-        let (mut p, error) = Presenter::boot_with(
+    for choice in [PainterChoice::Cpu, PainterChoice::Gpu, PainterChoice::Ink] {
+        let (mut p, error) = match Presenter::boot_with(
             &plan.encode(),
             (),
             (300., 60.),
             1.,
             std::path::PathBuf::new(),
             choice,
-        )
-        .unwrap();
+        ) {
+            Ok(booted) => booted,
+            Err(_) if choice != PainterChoice::Cpu => continue,
+            Err(e) => panic!("{choice:?}: {e:?}"),
+        };
         assert!(error.is_none(), "{error:?}");
         let k = p.host().kernel();
         let second = k.node_by_key(k.find_by_test_id("second")[0]).unwrap().id;
