@@ -151,7 +151,6 @@ impl<D: DataSource> Presenter<D> {
     }
 
     /// A document finished in the iframe for this session and allocation.
-    #[cfg(any(target_os = "android", test))]
     pub(crate) fn reader_frame_loaded(
         &mut self,
         id: ViewId,
@@ -182,7 +181,6 @@ impl<D: DataSource> Presenter<D> {
 
     /// An unpartitioned iframe's `window.postMessage` string, for this
     /// session and allocation (LLP 1020 §11; LLP 1156.008.001 B1).
-    #[cfg(any(target_os = "android", test))]
     pub(crate) fn reader_frame_message(
         &mut self,
         id: ViewId,

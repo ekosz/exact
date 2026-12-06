@@ -967,7 +967,7 @@ fn tree<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
             }
             if p.video_in_picture(id) {
                 row["pictureInPicture"] = serde_json::json!({ "presentation": "system" });
-            } else if row["type"] == "WebView" || row["type"] == "Video" {
+            } else if row["type"] == "Video" || row["type"] == "WebView" && !p.web_frames_shown() {
                 row["unavailable"] = true.into();
             }
             // @ref LLP 1024 D1 — declared, but this host loads no module.

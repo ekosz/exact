@@ -1,6 +1,8 @@
 use super::*;
 use winit::platform::windows::WindowAttributesExtWindows;
 
+#[path = "web_tests.rs"]
+mod web_tests;
 #[path = "wheel_tests.rs"]
 mod wheel_tests;
 
@@ -202,6 +204,7 @@ fn direct_window_blinks_without_a_softbuffer_surface() {
         cold_documents: Vec::new(),
         tray: None,
         presents: Default::default(),
+        web: Default::default(),
     };
     assert!(!state.presenter.as_ref().unwrap().dirty());
     state.blink(due).unwrap();
@@ -701,6 +704,7 @@ fn test_app<D: DataSource>(
         cold_documents: Vec::new(),
         tray: None,
         presents: Default::default(),
+        web: Default::default(),
     }
 }
 
@@ -775,6 +779,7 @@ pub(crate) fn run_carrier_tests(events: EventLoop<crate::accessibility::Event>) 
             Some(&exact_runner::Value::Number(1.)),
         );
         wheel_tests::run(events, app.proxy.clone());
+        web_tests::run(events, app.proxy.clone());
         file_drop::tests::shell_selection_over_an_editor(events, app.proxy.clone()).unwrap();
         file_drop::tests::drag_out_and_in_round_trip(events, app.proxy.clone()).unwrap();
         document_title_reaches_the_window_without_drawing(events, app.proxy.clone());

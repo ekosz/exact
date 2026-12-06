@@ -13,6 +13,22 @@ use super::Presenter;
 use exact_kernel::{NodeKey, NodeType, PropId, ViewId};
 use exact_runner::{DataSource, Event};
 
+#[path = "web_frames.rs"]
+mod web;
+pub(crate) use web::Frames;
+pub use web::{WebFrame, WebFrameHeard, WebFramePlace};
+
+/// The host as a frame's refusals name it.
+pub(super) fn host_name() -> &'static str {
+    if cfg!(target_os = "android") {
+        "Android"
+    } else if cfg!(windows) {
+        "Windows"
+    } else {
+        "this host"
+    }
+}
+
 /// The frame commands, by name; a bare `reload()` is the development host's.
 pub(super) fn is(name: &str, args: &[exact_plan::Value]) -> bool {
     match name {
@@ -91,20 +107,24 @@ impl<D: DataSource> Presenter<D> {
         }
     }
 
-    /// Says once, in the journal, that a live `iframe` shows nothing here:
-    /// off Android no reader hosts a web view (LLP 1020.002 §11).
+    /// Says once, in the journal, that a live `iframe` shows nothing here
+    /// and why: no reader hosts a web view (LLP 1020.002 §11), and no host
+    /// shows it in one of its own ([`Self::web_engine`]).
     pub(crate) fn frame_absence(&mut self) {
-        if self.frame_absence_said
+        if self.frames.absence_said
             || cfg!(target_os = "android")
             || self.brush.has_native_output()
             || !self.host.kernel().has_type(NodeType::WebView)
         {
             return;
         }
-        self.frame_absence_said = true;
-        self.host.log(
-            "iframe: this host has no web engine, so an iframe keeps its box and draws nothing",
-        );
+        let Some(why) = self.frame_absence_reason() else {
+            return;
+        };
+        self.frames.absence_said = true;
+        self.host.log(format!(
+            "iframe: {why}, so an iframe keeps its box and draws nothing"
+        ));
     }
 
     /// Refuses a frame command once the commit's commands have run, at the
@@ -136,11 +156,7 @@ impl<D: DataSource> Presenter<D> {
             self.dirty = true;
             return;
         }
-        let host = if cfg!(target_os = "android") {
-            "Android"
-        } else {
-            "this host"
-        };
+        let host = host_name();
         let partitioned = (self.host.kernel().node(view))
             .is_some_and(|node| node.props.str(PropId::Partition).is_some());
         let message = match name {
@@ -222,9 +238,11 @@ impl<D: DataSource> Presenter<D> {
     }
 
     /// Ordered host→iframe string reply (`postMessage(text, iframeId)`),
-    /// available on Android for unpartitioned iframes (LLP 1020 §11; LLP 1156.008.001 B1).
+    /// available for unpartitioned iframes on Android and where a host shows
+    /// frames in web views (LLP 1020 §11; LLP 1156.008.001 B1).
     pub(super) fn post_frame_message(&mut self, id: &str, text: &str) {
-        if !cfg!(any(target_os = "android", test)) {
+        let hosted = self.web_frames_take_posts();
+        if !cfg!(any(target_os = "android", test)) && !hosted {
             self.host
                 .log("postMessage: iframe replies are unavailable on this host");
             return;
@@ -245,6 +263,9 @@ impl<D: DataSource> Presenter<D> {
                 "postMessage: iframe {id} has a partition; a partitioned frame has no message bridge"
             ));
             return;
+        }
+        if hosted {
+            return self.post_to_web_frame(view, key, text);
         }
         let frames = self.brush.media.frames.entry(key).or_default();
         frames.push(

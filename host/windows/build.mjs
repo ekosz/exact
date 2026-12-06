@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { awaitBuildOutput, bakeTarget, buildBake, copyShaders, developmentBuildEnv, resolveApp, windowsFile } from '../../scripts/app.mjs';
+import { buildCommand } from '../../scripts/cargo-check.mjs';
 import { namesPlatform } from '../../scripts/app-shells.mjs';
 import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { unclaimedNote } from '../../scripts/links.mjs';
@@ -146,6 +147,40 @@ public static class ExactDesktop {
     powershell(`Unregister-ScheduledTask -TaskName ${quote(task)} -Confirm:$false -ErrorAction SilentlyContinue`);
     rmSync(result, { force: true });
   }
+}
+
+/** Whether the package carries an iframe's web view, `exact_web.dll` (`host/windows/web`, LLP 1020 D3): as an Apple
+ * build carries its web arm, only where the bake says the plan can make an `iframe` (`graph.loads`), and in any build
+ * whose plan can change after it is packaged. */
+export function carriesWebView(build) {
+  const loads = build.graph?.loads;
+  const settled = build.trust === 'production' && build.compat?.inputs?.store?.L === '0' && Array.isArray(loads);
+  return !settled || loads.includes('web');
+}
+
+/** Cargo's arguments for the web view for `target` in `profile`, built in this checkout. */
+export const webViewArgs = (target, profile) =>
+  ['build', '-p', 'exact-windows-web', '--lib', '--target', target, '--profile', profile, '--message-format=json-render-diagnostics'];
+
+/** The web view's DLL among Cargo's JSON messages, or null. */
+export function webViewProduct(stdout) {
+  for (const line of String(stdout).split('\n')) {
+    let message;
+    try { message = JSON.parse(line); } catch { continue; }
+    const dll = message.reason === 'compiler-artifact' && message.target?.name === 'exact_web'
+      && message.filenames?.find(file => /\.dll$/i.test(file));
+    if (dll) return dll;
+  }
+  return null;
+}
+
+/** Builds the web view with the executable's C runtime and answers it as a product, `[{ path, sha256 }]`. */
+function buildWebView(app, target, profile, staticCrt) {
+  const env = { ...developmentBuildEnv(), CARGO_TARGET_DIR: app.target, ...(staticCrt ? { EXACT_WINDOWS_CRT: 'static' } : {}) };
+  const built = buildCommand('cargo', webViewArgs(target, profile), { ...app, workspace: resolve(import.meta.dir, '../..') }, env);
+  const path = webViewProduct(built.stdout);
+  if (!path) throw new Error('Cargo built no exact_web.dll for the iframe web view');
+  return [{ path, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') }];
 }
 
 const VC_RUNTIME_DLL = /^(vcruntime|msvcp|concrt|vccorlib)\d+.*\.dll$/i;
@@ -359,7 +394,7 @@ if (import.meta.main) {
   let build, executable;
   try {
     const previousProducts = readPackagedProducts(output);
-    let runtime = [], useStaticCrt = false, packagedNames = [];
+    let runtime = [], web = [], useStaticCrt = false, packagedNames = [];
     build = buildBake(app, 'windows', target, { profile, env: { ...developmentBuildEnv(), EXACT_UPDATE_TRUST: trust, EXACT_WINDOWS_ICON_RES: iconRes },
       beforeBuild({ staticCrt }) {
         useStaticCrt = staticCrt;
@@ -369,7 +404,8 @@ if (import.meta.main) {
         mkdirSync(output, { recursive: true });
         const exe = build.products.find(product => product.path.endsWith(`${app.crate('windows')}.exe`));
         if (!exe) throw new Error('Windows bake produced no executable');
-        const packaged = build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(runtime);
+        web = carriesWebView(build) ? buildWebView(app, target, profile, useStaticCrt) : [];
+        const packaged = build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(web, runtime);
         packagedNames = packaged.map(product => windowsFile(app, product.path));
         // Verify product digests and static-CRT PE imports before replacing live files in `output`.
         for (const product of packaged) {
@@ -398,7 +434,7 @@ if (import.meta.main) {
     // Remove stale DLLs while the prior receipt still records their ownership so a retry after EBUSY/EPERM
     // still knows to delete them; publish the new receipt once cleanup completes.
     removeStalePackagedDlls(output, previousProducts, packagedNames, { staticCrt: useStaticCrt });
-    writePackagedReceipt(app, build, output, runtime);
+    writePackagedReceipt(app, build, output, web.concat(runtime));
   } finally { releaseOutput(); }
   console.log(`Windows: ${executable}`);
   const unclaimed = unclaimedNote(app.manifest, 'windows');

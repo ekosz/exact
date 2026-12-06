@@ -1,0 +1,23 @@
+# An iframe's web view on Windows (LLP 1020 D3): WebView2 in a DLL the host
+# opens at the first iframe commit, behind the C ABI in `src/lib.rs`. The
+# only crate that depends on WebView2; elsewhere it compiles to its pure
+# document rules alone.
+[package]
+name = "exact-windows-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "exact_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1.0"
+url = "2.5"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -68,7 +68,7 @@ impl<D: DataSource> Presenter<D> {
             field_change_tasks,
             bars,
             stage,
-            frame_absence_said,
+            frames,
             // The tree's, made anew by the calls below.
             surfaces: _,
             brush: _,
@@ -253,7 +253,7 @@ impl<D: DataSource> Presenter<D> {
         // Sheets, a crossing and a preview are the old tree's routes.
         *stage = Default::default();
         // The new runner's journal does not have the line.
-        *frame_absence_said = false;
+        frames.replaced();
         self.read_ranges();
         self.give_clock();
         self.modules_replaced();

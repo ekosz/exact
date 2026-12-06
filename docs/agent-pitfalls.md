@@ -1980,6 +1980,14 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   slashes dropped). Any other source, `app:/` included, and a path that names no
   shipped file or leads outside them, shows an error page, and the host logs why.
 
+- **On Windows an `iframe` is a window above the app.** WebView2 draws the guest
+  in a child window at the frame's box, so a popover, a sheet or anything else
+  painted over that box is hidden behind the guest. Keep painted content clear of
+  a frame's box, or hide the frame (`display: none`) while something covers it.
+  A Windows frame shows `http`, `https`, `data`, `about` and `blob` URLs and pages
+  under `assets/` and `deck/`; an `app:/` file fires the frame's `error`, and a
+  `partition` its `navigateerror`.
+
 - **`EXACT_MAC_BIN` overrides the bundled macOS launch and skips the freshness
   check.** A bare executable named by this override has no bundled App Transport
   Security policy. An executable inside an `.app` reads its assets (bundled pages,

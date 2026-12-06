@@ -266,7 +266,9 @@ impl Composition {
                     // this for swap-chain content. @ref LLP 1149 D11.
                     let device: IDCompositionDevice =
                         DCompositionCreateDevice2(None::<&windows::core::IUnknown>)?;
-                    let target = device.CreateTargetForHwnd(window.hwnd, true)?;
+                    // Behind the window's children, so an iframe's web view
+                    // (`host/windows/web`) shows above the painted content.
+                    let target = device.CreateTargetForHwnd(window.hwnd, false)?;
                     let visual = device.CreateVisual()?;
                     target.SetRoot(&visual)?;
                     let scene = Rc::new(Visual {

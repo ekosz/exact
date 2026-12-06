@@ -629,7 +629,6 @@ impl Painter {
 
 impl PaintedBox {
     /// The content bounds through the paint walk's placement, as Android's Player maps op 28.
-    #[cfg(any(target_os = "android", test))]
     pub(crate) fn native_content(&self, kernel: &Kernel, node: &NodeRef<'_>) -> Option<Rect4> {
         let (left, top, width, height) = exact_kernel::svg::scene::content_box(kernel, node);
         let local = self.scroll_rect();

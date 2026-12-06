@@ -1761,7 +1761,8 @@ Use `object-fit` for replaced media; distinguish text content from markup.
 (`text markup="markdown"`) renders on every host. The Markdown editor and
 `format()` run on the web, macOS and iOS; on Linux, Windows and Android a
 `textarea markup="markdown"` is a plain textarea of the source. Linux has no
-`iframe` or `video`.
+`iframe` or `video`. Windows shows an `iframe` in WebView2, a window above the
+app's own drawing: painted content that overlaps the frame is hidden behind it.
 
 A hyphenated tag can address the app's native module: the bake checks the tag
 against `app.json`'s `modules` list, and its unknown attributes pass to the

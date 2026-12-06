@@ -629,14 +629,15 @@ test('Windows test, agent and verify allocate private outputs before preparing c
   expect(result.status, result.stderr).toBe(0);
 });
 
+// The last case's plan is fixed and makes no iframe, so it ships no web view; the others can show one.
 test.each([
-  [[], undefined, false, 'development', false],
-  [['--release'], undefined, false, 'production', true],
-  [['--release'], 'development', false, 'development', true],
-  [['--release'], undefined, true, 'production', false],
-])('Windows packaging selects executable, CRT runtime and trust for %j (trust=%p, staticCrt=%p)', async (args, trust, staticCrt, expected, expectsRuntime) => {
+  [[], undefined, false, 'development', false, true],
+  [['--release'], undefined, false, 'production', true, true],
+  [['--release'], 'development', false, 'development', true, true],
+  [['--release'], undefined, true, 'production', false, false],
+])('Windows packaging selects executable, CRT runtime, web view and trust for %j (trust=%p, staticCrt=%p)', async (args, trust, staticCrt, expected, expectsRuntime, expectsWeb) => {
   const { copyFileSync } = await import('node:fs');
-  const { assertNoVcRuntimeImports, readPackagedProducts, removeStalePackagedDlls, windowsRuntime, writeAtomic, writePackagedReceipt } = await import('../host/windows/build.mjs');
+  const { assertNoVcRuntimeImports, carriesWebView, readPackagedProducts, removeStalePackagedDlls, windowsRuntime, writeAtomic, writePackagedReceipt } = await import('../host/windows/build.mjs');
   const { windowsBuild } = await import('./agent-build.mjs');
   const source = readFileSync(resolve(import.meta.dir, '../host/windows/build.mjs'), 'utf8');
   const start = source.indexOf('if (import.meta.main) {') + 'if (import.meta.main) {'.length;
@@ -670,8 +671,9 @@ test.each([
         { path: 'msvcp140.dll', sha256: oldModifiedSha },
       ] },
     }));
-    let runtimeCalls = 0;
+    let runtimeCalls = 0, webCrt = null;
     const warnings = [];
+    const webPath = resolve(dir, 'exact_web.dll'), webSha = createHash('sha256').update('web view').digest('hex');
     const env = { process: { platform: 'win32', argv: [], env: { ...build.env, EXACT_UPDATE_TRUST: trust } }, guardFlags: () => args, resolveApp: () => app, noWindowsHost: () => null, prepareShaders() {},
       bakeTarget: () => 'x86_64-pc-windows-msvc', prepareWindowsIcon: () => '', resolve, tmpdir, mkdirSync, realpathSync: p => p, developmentBuildEnv: () => build.env,
       copyFileSync, readFileSync, writeFileSync, createHash, windowsFile: (_app, path) => path.endsWith('.exe') ? 'fixture.exe' : basename(path), closeOpened() {}, packageStaticTrees() {}, copyShaders() {},
@@ -679,19 +681,26 @@ test.each([
       windowsRuntime: target => { runtimeCalls++; return windowsRuntime(target, { VCToolsRedistDir: redist }); },
       removeStalePackagedDlls: (out, prev, kept, opts) => removeStalePackagedDlls(out, prev, kept, { ...opts, warn: line => warnings.push(line) }),
       writePackagedReceipt, unclaimedNote: () => null, console: { log() {}, error(line) { warnings.push(line); } },
+      carriesWebView,
+      buildWebView(_app, _target, _profile, crt) { webCrt = crt; writeFileSync(webPath, 'web view'); return [{ path: webPath, sha256: webSha }]; },
       buildBake(app, kind, target, options) {
         expect(options.env.EXACT_UPDATE_TRUST).toBe(expected);
         options.beforeBuild?.({ staticCrt });
-        const receipt = { products: [{ path, sha256: createHash('sha256').update('first executable').digest('hex') }], compat: {} };
+        const fixed = { trust: expected, compat: { inputs: { store: { L: '0' } } }, graph: { loads: [] } };
+        const receipt = { products: [{ path, sha256: createHash('sha256').update('first executable').digest('hex') }], ...(expectsWeb ? { compat: {} } : fixed) };
         options.capture(receipt); writeFileSync(path, 'later executable'); return receipt;
       },
     };
     await new Function('env', `return (async()=>{const {${Object.keys(env).join(',')}} = env; ${body}})();`)(env);
     expect(runtimeCalls).toBe(expectsRuntime ? 1 : 0);
+    // The web view is built with the executable's C runtime and packaged beside it.
+    expect(webCrt).toBe(expectsWeb ? staticCrt : null);
+    expect(existsSync(resolve(output, 'exact_web.dll'))).toBe(expectsWeb);
     const selected = windowsBuild(app).bin;
     expect(selected).toBe(resolve(output, 'fixture.exe'));
     expect(readFileSync(selected, 'utf8')).toBe('first executable');
     const receipt = JSON.parse(readFileSync(resolve(output, 'receipt.json'), 'utf8')).build;
+    if (expectsWeb) expect(receipt.products).toContainEqual({ path: 'exact_web.dll', sha256: webSha });
     expect(existsSync(resolve(output, 'vcruntime140.dll'))).toBe(expectsRuntime);
     if (expectsRuntime) {
       for (const dll of ['vcruntime140.dll', 'msvcp140.dll']) {
@@ -699,7 +708,7 @@ test.each([
         expect(receipt.products).toContainEqual({ path: dll, sha256: createHash('sha256').update('x64').digest('hex') });
       }
     } else {
-      expect(receipt.products.map(product => product.path)).toEqual(['fixture.exe']);
+      expect(receipt.products.map(product => product.path)).toEqual(['fixture.exe', ...(expectsWeb ? ['exact_web.dll'] : [])]);
       // User-modified replacement DLL is left untouched with a warning rather than deleted.
       expect(readFileSync(resolve(output, 'msvcp140.dll'), 'utf8')).toBe('user-replacement');
       expect(warnings.some(line => line.includes('msvcp140.dll'))).toBe(true);

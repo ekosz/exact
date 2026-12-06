@@ -499,8 +499,46 @@ impl<D: DataSource + Default + 'static> App<D> {
         }
     }
 
-    /// Once the app starts to end, its timers and commands can no longer run.
+    /// A service turn, whichever way it ends, then the web views
+    /// ([`Self::reconcile_web`]).
     pub(super) fn serve<const DEVELOPMENT: bool>(
+        &mut self,
+        events: &ActiveEventLoop,
+        before_sleep: bool,
+    ) {
+        self.serve_turn::<DEVELOPMENT>(events, before_sleep);
+        self.reconcile_web();
+    }
+
+    /// The iframes' web views follow what the presenter commits, which it
+    /// does outside a paint too: in window events (input), service events
+    /// (timers, worker and image wakes, the agent's operations), a turn's
+    /// commands, idle work and presentation acknowledgements, and the paint.
+    /// The invariant: after anything that can commit a change to the tree or
+    /// a node's props, and before the loop sleeps, the web views match the
+    /// tree (which frames exist and what each shows), are hidden while the
+    /// window cannot be seen, and only then take the app's posts. It holds
+    /// because this runs at the end of every service turn (`serve`, also
+    /// inside native modal loops, where winit sends no `AboutToWait`) and at
+    /// the end of `about_to_wait`, which winit's loop calls whenever its
+    /// queue empties, after every event of any kind, before it blocks.
+    /// What this does can commit in turn (a web view's event, a refused
+    /// partition): it follows such commits itself, and when the tree still
+    /// moved it wakes the loop for another turn, whose work and schedule
+    /// follow from it. Only placement waits for a paint (`sync`).
+    pub(super) fn reconcile_web(&mut self) {
+        let seen = !self.unseen();
+        let Some(p) = &mut self.presenter else { return };
+        if self.web.reconcile(p, seen, self.scale, self.ended) {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            let _ = self.proxy.send_event(crate::accessibility::Event::Wake);
+        }
+    }
+
+    /// Once the app starts to end, its timers and commands can no longer run.
+    fn serve_turn<const DEVELOPMENT: bool>(
         &mut self,
         events: &ActiveEventLoop,
         before_sleep: bool,

@@ -92,7 +92,7 @@ mod reader_selection;
 mod replacement;
 #[cfg(target_os = "android")]
 pub(crate) use contact::InputClock;
-pub use frames::with_partitions;
+pub use frames::{with_partitions, WebFrame, WebFrameHeard, WebFramePlace};
 pub use present::Carried;
 use replacement::Waiting;
 pub use replacement::{ReloadResult, ReplacementOutcome};
@@ -486,9 +486,9 @@ pub struct Presenter<D: DataSource> {
     /// Whether the platform keeps an iframe's partition, where only the
     /// platform can say (`exactPage().iframePartition`; `presenter/frames.rs`).
     pub frame_partitions: Option<fn() -> Option<bool>>,
-    /// Whether the journal has the line for an `iframe` no reader shows
-    /// (`presenter/frames.rs`).
-    frame_absence_said: bool,
+    /// The frames a host shows in web views, and whether the journal has
+    /// the line for an `iframe` nothing shows (`presenter/web_frames.rs`).
+    frames: frames::Frames,
 }
 /// Two decimals, the agent API's precision.
 fn r2(x: f32) -> f64 {
@@ -821,7 +821,7 @@ impl<D: DataSource> Presenter<D> {
             last_region_scale: None,
             hatches: Default::default(),
             frame_partitions: None,
-            frame_absence_said: false,
+            frames: Default::default(),
         };
         p.read_ranges();
         p.set_system_scheme(false);

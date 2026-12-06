@@ -445,9 +445,9 @@ impl<D: DataSource> Presenter<D> {
         self.window.reveal.is_some()
     }
 
-    /// The Android reader's iframe `id` took the platform's focus (a field
-    /// in its page did) or lost it, for this session and allocation.
-    #[cfg(any(target_os = "android", test))]
+    /// The reader's or the host's web view for iframe `id` took the
+    /// platform's focus (a field in its page did) or lost it, for this
+    /// session and allocation.
     pub(crate) fn reader_frame_focused(
         &mut self,
         id: ViewId,
@@ -466,7 +466,7 @@ impl<D: DataSource> Presenter<D> {
         }
     }
 
-    fn live_frame(&self, id: ViewId, key: exact_kernel::NodeKey, session: u64) -> bool {
+    pub(super) fn live_frame(&self, id: ViewId, key: exact_kernel::NodeKey, session: u64) -> bool {
         session == self.brush.native_session
             && (self.host.kernel().node(id)).is_some_and(|node| {
                 node.key == key && node.node_type == exact_kernel::NodeType::WebView

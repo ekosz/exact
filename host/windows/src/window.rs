@@ -122,6 +122,7 @@ struct App<D: DataSource> {
     cold_documents: Vec<String>,
     tray: Option<tray::Tray>,
     presents: presents::Presents,
+    web: crate::web::Frames,
 }
 
 impl<D: DataSource> Drop for App<D> {
@@ -133,6 +134,8 @@ impl<D: DataSource> Drop for App<D> {
         self.timers.clear();
         self.accessibility.take();
         exact_ink::device::d3d11::fields::clear();
+        // Each web view closes its WebView2 controller before its window goes.
+        drop(std::mem::take(&mut self.web));
         // The module's GPU swapchain must release its HWND before the window.
         self.presenter.take();
         self.caret.clear();
@@ -400,6 +403,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
         cold_documents,
         tray: None,
         presents: Default::default(),
+        web: Default::default(),
     };
     let state = Rc::new(std::cell::RefCell::new(state));
     state.borrow_mut().own_app = Rc::downgrade(&state);
@@ -605,6 +609,9 @@ impl<D: DataSource + Default + 'static> App<D> {
                 frame_started,
             );
         }
+        // The web views take this frame's places before it is presented, so
+        // the presented frame covers what a moved one uncovered.
+        self.web.sync(p, self.scale);
         // Geometry and accessibility queries below can paint into a discarded
         // frame. Preserve work discovered after this frame's pixels were drawn.
         let repaint_owed = p.dirty();
@@ -1049,6 +1056,10 @@ impl<D: DataSource + Default + 'static> App<D> {
                             let _ = proxy.send_event(crate::accessibility::Event::Close);
                         });
                         lifecycle::window_commands(&mut p, &self.proxy);
+                        let wake = self.proxy.clone();
+                        let wake = move || drop(wake.send_event(crate::accessibility::Event::Wake));
+                        self.web
+                            .start(&mut p, hwnd, wake, DEVELOPMENT, self.config.agent);
                     }
                 }
                 if self.dialogs.available() {
@@ -1197,7 +1208,10 @@ impl<D: DataSource + Default + 'static> App<D> {
         }
         match event {
             WindowEvent::ThemeChanged(theme) => system_theme(p, theme, self.config.agent),
-            WindowEvent::Moved(_) => self.ime.reposition(),
+            WindowEvent::Moved(_) => {
+                self.ime.reposition();
+                self.web.moved();
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 crate::keyboard::sync(p, Some(modifiers.state()))
             }
@@ -1266,6 +1280,7 @@ impl<D: DataSource + Default + 'static> App<D> {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.tooltip.clear();
+                self.web.take_keyboard();
                 let (x, y) = if let Some((px, py)) = button_position {
                     self.pointer = (px as f32 / self.scale as f32, py as f32 / self.scale as f32);
                     self.pointer_inside = self.window.as_ref().is_some_and(|window| {
@@ -1410,6 +1425,7 @@ impl<D: DataSource + Default + 'static> App<D> {
     }
     fn about_to_wait<const DEVELOPMENT: bool>(&mut self, events: &ActiveEventLoop) {
         self.serve_if_ready::<DEVELOPMENT>(events, true);
+        self.reconcile_web();
     }
 }
 
