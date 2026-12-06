@@ -91,6 +91,22 @@ impl<D: DataSource> Presenter<D> {
         }
     }
 
+    /// Says once, in the journal, that a live `iframe` shows nothing here:
+    /// off Android no reader hosts a web view (LLP 1020.002 §11).
+    pub(crate) fn frame_absence(&mut self) {
+        if self.frame_absence_said
+            || cfg!(target_os = "android")
+            || self.brush.has_native_output()
+            || !self.host.kernel().has_type(NodeType::WebView)
+        {
+            return;
+        }
+        self.frame_absence_said = true;
+        self.host.log(
+            "iframe: this host has no web engine, so an iframe keeps its box and draws nothing",
+        );
+    }
+
     /// Refuses a frame command once the commit's commands have run, at the
     /// frame it named when it was issued, if that frame is still mounted.
     pub(super) fn frame_command(

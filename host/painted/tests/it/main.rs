@@ -11,6 +11,7 @@ mod colors;
 mod focus;
 mod font_stack;
 mod forma;
+mod frames;
 mod grouped_rows;
 mod height;
 mod height_binding;

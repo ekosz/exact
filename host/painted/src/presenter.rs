@@ -486,6 +486,9 @@ pub struct Presenter<D: DataSource> {
     /// Whether the platform keeps an iframe's partition, where only the
     /// platform can say (`exactPage().iframePartition`; `presenter/frames.rs`).
     pub frame_partitions: Option<fn() -> Option<bool>>,
+    /// Whether the journal has the line for an `iframe` no reader shows
+    /// (`presenter/frames.rs`).
+    frame_absence_said: bool,
 }
 /// Two decimals, the agent API's precision.
 fn r2(x: f32) -> f64 {
@@ -818,6 +821,7 @@ impl<D: DataSource> Presenter<D> {
             last_region_scale: None,
             hatches: Default::default(),
             frame_partitions: None,
+            frame_absence_said: false,
         };
         p.read_ranges();
         p.set_system_scheme(false);

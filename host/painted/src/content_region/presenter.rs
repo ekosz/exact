@@ -407,6 +407,7 @@ impl<D: DataSource> Presenter<D> {
         for note in notes {
             self.host.log(note);
         }
+        self.frame_absence();
         self.boxes = boxes;
         self.boxes_serial += 1;
         if self.last_frame_succeeded {
