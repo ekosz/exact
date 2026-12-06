@@ -31,6 +31,9 @@ test('the working directory is the app\'s, where the host finds its assets', () 
   // A string key, so not quoted as an Exec argument is (the spec's "Recognized desktop entry keys").
   expect(entry.split('\n\n')[0]).toContain('\nPath=/src/my app\n');
   expect(entry.match(/^Path=/gm)).toHaveLength(1);
+  // Trailing spaces are escaped with `\s` so parsers like KDE's KConfigIni do not trim them.
+  const trailing = desktopEntry({ id: 'x', displayName: 'X', dir: '/src/my app ', manifest: {} }, '/x');
+  expect(trailing).toContain('\nPath=/src/my app\\s\n');
 });
 
 test('no shortcuts, no Actions key', () => {

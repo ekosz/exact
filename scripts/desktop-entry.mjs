@@ -2,7 +2,8 @@
 // manifest's `shortcuts` as its `Actions`, each running the app with its
 // location as the first argument, which the host's `launch_location` reads.
 // `Path` is the app's directory: the host reads assets from its working
-// directory unless `EXACT_ASSETS` names another, and a launcher's is `$HOME`.
+// directory unless `EXACT_ASSETS` names another, and a launcher typically
+// starts elsewhere (such as `$HOME`).
 // The format is the Desktop Entry Specification's
 // (https://specifications.freedesktop.org/desktop-entry-spec/latest/):
 // the Exec key's quoting and `%` escape, and an action's group named
@@ -36,7 +37,7 @@ export function desktopEntry(app, binary) {
   const ids = actionIds(items);
   const name = app.displayName ?? app.manifest.app?.name ?? app.manifest.name ?? app.id;
   const lines = ['[Desktop Entry]', 'Type=Application', `Name=${value(name)}`, `Exec=${value(execArgument(binary))}`, 'Terminal=false', 'StartupNotify=true'];
-  if (app.dir) lines.push(`Path=${value(app.dir)}`);
+  if (app.dir) lines.push(`Path=${value(app.dir).replace(/^ +| +$/g, (s) => '\\s'.repeat(s.length))}`);
   if (app.id) lines.push(`StartupWMClass=${value(app.id)}`);
   if (items.length) lines.push(`Actions=${ids.join(';')};`);
   items.forEach((item, i) => {
