@@ -1,0 +1,21 @@
+# An iframe's web view on Linux (LLP 1020 D3): the system's WPE WebKit in a
+# module the host opens at the first iframe commit, behind the C ABI in
+# `src/lib.rs`. WebKit and GLib are opened at run time, so the module builds
+# where neither is installed; elsewhere it compiles to its pure rules alone.
+[package]
+name = "exact-linux-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "exact_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1.0"
+url = "2.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"

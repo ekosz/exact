@@ -40,7 +40,14 @@ pub(crate) struct Frames {
     /// The partitioned frames refused so far, with the partition and `src`
     /// each was refused for.
     refused: BTreeMap<NodeKey, (String, String)>,
+    /// The engine, where the presenter drives it itself.
+    #[cfg(target_os = "linux")]
+    pub(crate) driven: Option<Box<host::Driven>>,
 }
+
+#[cfg(target_os = "linux")]
+#[path = "web_host.rs"]
+mod host;
 
 impl Frames {
     /// A replaced runner starts a new journal and a new tree; what the host

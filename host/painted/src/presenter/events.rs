@@ -405,6 +405,10 @@ impl<D: DataSource> Presenter<D> {
     /// CSS cursor at the current painted hit. Hosts choose the system cursor;
     /// `auto` leaves their existing control/default behavior intact.
     pub fn cursor_at(&mut self, x: f32, y: f32) -> exact_kernel::Cursor {
+        #[cfg(target_os = "linux")]
+        if let Some(cursor) = self.web_cursor_at(x, y) {
+            return cursor;
+        }
         self.hit(x, y)
             .and_then(|id| self.host.kernel().node(id))
             .map(|node| {

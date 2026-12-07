@@ -77,6 +77,9 @@ pub(crate) struct Media {
     pub(crate) commands: std::collections::BTreeMap<exact_kernel::NodeKey, Commands>,
     /// A partitioned iframe's commands (LLP 1020.002 D3), for its reader to run.
     pub(crate) frames: std::collections::BTreeMap<exact_kernel::NodeKey, FrameCommands>,
+    /// Each frame's picture, where the presenter drives the web engine and
+    /// draws its frames itself (`presenter/web_host.rs`).
+    pub(crate) web_pixels: std::collections::BTreeMap<ViewId, WebPicture>,
     /// The nodes asked since the last paint: their rows paint again.
     pub(crate) asked: Vec<exact_kernel::NodeKey>,
     /// The media nodes whose player has shown their source's first frame
@@ -97,11 +100,18 @@ impl Default for Media {
             timed: Default::default(),
             commands: Default::default(),
             frames: Default::default(),
+            web_pixels: Default::default(),
             asked: Vec::new(),
             framed: Default::default(),
             held: Vec::new(),
         }
     }
+}
+
+/// A frame's picture, for the frame of allocation `key`.
+pub(crate) struct WebPicture {
+    pub(crate) key: exact_kernel::NodeKey,
+    pub(crate) paint: crate::canvas2d::CanvasPaint,
 }
 
 /// A media node's commands so far.
@@ -551,6 +561,16 @@ impl Painter {
         // elsewhere. Every other element waits for a box.
         let empty = edge.rect.2 <= 0.0 || edge.rect.3 <= 0.0;
         if empty && node.node_type != NodeType::NativeView {
+            return;
+        }
+        // A frame whose picture the presenter took is drawn here, in its
+        // content box under its clips and radius, as a 2D canvas's is.
+        let picture = (self.media.web_pixels.get(&node.id)).filter(|p| p.key == node.key);
+        if let Some(paint) = picture.map(|p| p.paint.clone()) {
+            self.row_refuse();
+            let clips = std::slice::from_ref(edge);
+            self.backend
+                .canvas_frame(&paint.pixels, paint.update, edge.rect, clips, ts);
             return;
         }
         let (kind, props) = match node.node_type {

@@ -47,10 +47,11 @@ fn every_frame_command_is_refused_at_the_frame() {
     let expected = "NotSupportedError:u NotSupportedError:u NotSupportedError:u NotSupportedError:u NotSupportedError:u capture NotSupportedError app:/tmp/shot.png";
     assert!(tree.contains(expected), "{tree}");
     let journal = crate::agent::handle(&mut p, r#"{"op":"logs"}"#);
+    let host = super::host_name();
     assert!(
-        journal.contains(
-            "openDevTools: iframe \\\"guest\\\": this host does not yet open a frame's inspector"
-        ),
+        journal.contains(&format!(
+            "openDevTools: iframe \\\"guest\\\": {host} does not yet open a frame's inspector"
+        )),
         "{journal}"
     );
     assert!(!journal.contains("unknown command"), "{journal}");
@@ -257,8 +258,11 @@ fn a_kept_partition_takes_its_commands_in_its_props() {
         "{tree}"
     );
     let journal = crate::agent::handle(&mut p, r#"{"op":"logs"}"#);
+    let host = super::host_name();
     assert!(
-        journal.contains("captureScreenshot: iframe \\\"guest\\\": this host does not yet capture"),
+        journal.contains(&format!(
+            "captureScreenshot: iframe \\\"guest\\\": {host} does not yet capture"
+        )),
         "{journal}"
     );
     // A new partition is a new web view: it runs none of the old ones.

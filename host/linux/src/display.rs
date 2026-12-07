@@ -33,6 +33,8 @@ mod scanout;
 use flip::FlipState;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod web_fake;
 
 struct Card(File);
 

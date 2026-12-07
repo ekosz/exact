@@ -836,6 +836,33 @@ const linuxTarget = app => app.hasGpu || gpuModules(app.manifest, 'linux').lengt
 export const linuxBinary = (app, bin = linuxBin(app)) => resolve(app.target, linuxTarget(app) ?? '', HOST_DEV, bin);
 /** The command that builds it. An app outside this repo gets the root's profiles on the command line, as its Apple build does (injectedProfiles). */
 export const linuxBuild = (app, bin = null, target = linuxTarget(app)) => ['cargo', 'build', ...injectedProfiles(app), '--profile', HOST_DEV, '-p', app.crate('linux'), ...(target ? ['--target', target] : []), ...(bin ? ['--bin', bin] : [])];
+/** Whether a package carries an iframe's web module (`exact_web.dll` on Windows, `libexact_web.so` on Linux; LLP 1020
+ * D3): as an Apple build carries its web arm, only where the bake says the plan can make an `iframe` (`graph.loads`),
+ * and in any build whose plan can change after it is packaged. */
+export function carriesWebView(build) {
+  const loads = build.graph?.loads;
+  const settled = build.trust === 'production' && build.compat?.inputs?.store?.L === '0' && Array.isArray(loads);
+  return !settled || loads.includes('web');
+}
+/** Cargo's arguments for the Linux iframe module (`host/linux/web`), built in this checkout for the host's `target`
+ * (none: this machine's, on `platform`) in `profile`, so it lands beside the executable `linuxBinary` names; null where
+ * the host is built for another system than Linux (a Mac, where it runs headless): WPE WebKit is Linux's, and there the
+ * frames keep their boxes and the journal says there is no web engine. */
+export const linuxWebArgs = (app, profile = HOST_DEV, target = linuxTarget(app), platform = process.platform) =>
+  (target ? /-linux-(gnu|musl)/.test(target) : platform === 'linux')
+    ? ['build', '-p', 'exact-linux-web', '--lib', '--profile', profile, ...(target ? ['--target', target] : []), '--message-format=json-render-diagnostics']
+    : null;
+/** The Linux iframe module among Cargo's JSON messages, or null. */
+export function linuxWebProduct(stdout) {
+  for (const line of String(stdout).split('\n')) {
+    let message;
+    try { message = JSON.parse(line); } catch { continue; }
+    const library = message.reason === 'compiler-artifact' && message.target?.name === 'exact_web'
+      && message.filenames?.find(file => file.endsWith('.so'));
+    if (library) return library;
+  }
+  return null;
+}
 /** What an iOS bundle's root holds beside the executable, which a name the same but for case would collide with
  * (expo/exact-build#89): its own files and folders, the static trees (`APPLE_STATIC_TREES`), localizations and icons. */
 const BUNDLE_ROOT = new Set(['assets', 'deck', 'shaders', 'exact-metal', 'rust', 'plans', 'typescript', 'activities', 'frameworks', 'plugins',

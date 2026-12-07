@@ -1989,6 +1989,18 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   Windows serves its frames), fires the frame's `error`, and a `partition` its
   `navigateerror`.
 
+- **On Linux an `iframe` needs the system's WPE WebKit 2.54 or later.** Debian
+  packages it (`libwpewebkit-2.0-1`); Ubuntu and Fedora do not yet, and there the
+  frame keeps its box, draws nothing, `tree` calls it `unavailable`, and the
+  journal says why once. WebKit's sandbox (bubblewrap) must be allowed to make
+  namespaces: in a container with Docker's default confinement the frame is
+  unavailable, and the journal says so. The guest loads on real time: drive it
+  with `clock +N real`, not `clock settle`. The agent's `tap` and `type` act on the
+  app, never on the guest; only the person's own pointer and keys reach it. The
+  sources and refusals are Windows' (`app:/` and `exact.invalid` fire `error`, a
+  `partition` its `navigateerror`), and an app's pages are served at
+  `exact-app://app`, as on Apple.
+
 - **`EXACT_MAC_BIN` overrides the bundled macOS launch and skips the freshness
   check.** A bare executable named by this override has no bundled App Transport
   Security policy. An executable inside an `.app` reads its assets (bundled pages,

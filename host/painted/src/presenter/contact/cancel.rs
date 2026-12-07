@@ -20,6 +20,9 @@ impl<D: DataSource> Presenter<D> {
     /// refused mapping, a window without the focus): its contact and every
     /// button, none of which is down any more.
     pub fn pointer_lost(&mut self, now_ms: f64) -> Result<(), String> {
+        // A press a frame's guest holds ends too.
+        #[cfg(target_os = "linux")]
+        self.web_pointer_lost();
         self.pressed = 0;
         self.pointers.cancelled = 0;
         let result = self.pointer_abandoned(now_ms);

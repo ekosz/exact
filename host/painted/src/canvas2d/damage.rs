@@ -13,6 +13,21 @@ pub struct CanvasUpdate {
 }
 
 impl CanvasUpdate {
+    /// A revision after `previous` (0: none) in which `area`, `[x, y,
+    /// width, height]`, changed: a picture a host copies in itself.
+    pub(crate) fn changed(previous: u64, [x, y, width, height]: [i32; 4]) -> Self {
+        let area = IntRect::from_xywh(x, y, width.max(0) as u32, height.max(0) as u32);
+        Self {
+            area,
+            ..Self::after(previous)
+        }
+    }
+
+    /// This revision.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn after(previous: u64) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {

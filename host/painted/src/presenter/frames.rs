@@ -24,6 +24,8 @@ pub(super) fn host_name() -> &'static str {
         "Android"
     } else if cfg!(windows) {
         "Windows"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
     } else {
         "this host"
     }

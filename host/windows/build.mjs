@@ -11,7 +11,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSy
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { awaitBuildOutput, bakeTarget, buildBake, copyShaders, developmentBuildEnv, resolveApp, windowsFile } from '../../scripts/app.mjs';
+import { awaitBuildOutput, bakeTarget, buildBake, carriesWebView, copyShaders, developmentBuildEnv, resolveApp, windowsFile } from '../../scripts/app.mjs';
 import { buildCommand } from '../../scripts/cargo-check.mjs';
 import { namesPlatform } from '../../scripts/app-shells.mjs';
 import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
@@ -149,14 +149,9 @@ public static class ExactDesktop {
   }
 }
 
-/** Whether the package carries an iframe's web view, `exact_web.dll` (`host/windows/web`, LLP 1020 D3): as an Apple
- * build carries its web arm, only where the bake says the plan can make an `iframe` (`graph.loads`), and in any build
- * whose plan can change after it is packaged. */
-export function carriesWebView(build) {
-  const loads = build.graph?.loads;
-  const settled = build.trust === 'production' && build.compat?.inputs?.store?.L === '0' && Array.isArray(loads);
-  return !settled || loads.includes('web');
-}
+/** Whether the package carries the iframe's web view, `exact_web.dll` (`host/windows/web`): the rule a Linux build's
+ * module follows too. */
+export { carriesWebView };
 
 /** Cargo's arguments for the web view for `target` in `profile`, built in this checkout. */
 export const webViewArgs = (target, profile) =>

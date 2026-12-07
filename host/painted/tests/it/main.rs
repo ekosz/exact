@@ -33,6 +33,8 @@ mod top_layer;
 mod transform_binding;
 mod transform_contact;
 mod viewport;
+#[cfg(target_os = "linux")]
+mod web_engine;
 
 #[test]
 fn a_cold_share_is_claimed_in_either_drive_mode() {

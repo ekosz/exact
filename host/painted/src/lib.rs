@@ -112,6 +112,8 @@ pub mod transfer;
 #[path = "canvas/travel.rs"]
 mod travel;
 mod wake;
+#[cfg(target_os = "linux")]
+pub mod web_engine;
 pub mod window_title;
 mod zone;
 

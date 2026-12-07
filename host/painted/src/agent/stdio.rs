@@ -115,6 +115,10 @@ fn handle_request<D: DataSource + Default>(
         .take()
         .map_or(reply, |e| refusal("gpu", &e).to_string());
     p.run_commands(D::default);
+    // A frame follows the tree this command left, and its new picture is
+    // painted below.
+    #[cfg(target_os = "linux")]
+    p.web_turn(true);
     let reply = p.settle_scroll_commands(line, reply);
     // The moments this command's commits caused, after them and before its picture.
     p.hatch_moments();
@@ -149,10 +153,20 @@ pub(super) fn each_request<D: DataSource + Default>(
                 return;
             }
         }
-        let Some([input, replies, pictures]) = wait([0, p.executor_fd(), p.image_fd()]) else {
+        // The frames follow the tree before the loop waits, after whatever
+        // a request or a wake committed.
+        #[cfg(target_os = "linux")]
+        p.web_turn(true);
+        #[cfg(target_os = "linux")]
+        let web = p.web_wake_fd().unwrap_or(-1);
+        #[cfg(not(target_os = "linux"))]
+        let web = -1;
+        let Some([input, replies, pictures, frames]) =
+            wait([0, p.executor_fd(), p.image_fd(), web])
+        else {
             return;
         };
-        if replies || pictures {
+        if replies || pictures || frames {
             arrived(p);
         }
         if input {
@@ -183,7 +197,8 @@ pub(super) fn each_request<D: DataSource + Default>(
 }
 
 /// What a wake brings between requests: replies into the runner, the
-/// commands their commits asked for, and loaded pictures' sizes. The
+/// commands their commits asked for, loaded pictures' sizes, and what a web
+/// engine's frames told. The
 /// picture itself is painted at the next request, which is presentation in
 /// the headless carrier.
 #[cfg(unix)]
@@ -197,11 +212,12 @@ fn arrived<D: DataSource + Default>(p: &mut Presenter<D>) {
     p.poll_images();
 }
 
-/// Which of stdin, the executor and the image workers is readable; `None`
-/// when polling fails. A signal that interrupts the poll is a turn with none.
+/// Which of stdin, the executor, the image workers and the web engine (a
+/// negative descriptor where there is none) is readable; `None` when
+/// polling fails. A signal that interrupts the poll is a turn with none.
 #[cfg(unix)]
 #[allow(unsafe_code)] // poll through libc
-fn wait(fds: [i32; 3]) -> Option<[bool; 3]> {
+fn wait(fds: [i32; 4]) -> Option<[bool; 4]> {
     let mut pfds = fds.map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -212,7 +228,7 @@ fn wait(fds: [i32; 3]) -> Option<[bool; 3]> {
     let result = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, -1) };
     if result < 0 {
         return (std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted)
-            .then_some([false; 3]);
+            .then_some([false; 4]);
     }
     // A closed stdin is readable: its read answers 0 and ends the loop.
     let ready = libc::POLLIN | libc::POLLHUP | libc::POLLERR;

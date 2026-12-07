@@ -1,5 +1,6 @@
 //! The display loop's input dispatch, testable without a DRM master.
 use crate::input::InputEvent;
+use exact_painted::web_engine::pointer::MOVE;
 use exact_painted::Presenter;
 use exact_runner::DataSource;
 use std::time::{Duration, SystemTime};
@@ -99,6 +100,9 @@ fn deliver<D: DataSource>(
         }
         return Err("pointer mapping does not match the acknowledged surface".into());
     }
+    if to_frame(p, mouse, &event) {
+        return Ok(());
+    }
     let pointer = &mut mouse.position;
     match event {
         InputEvent::Motion(dx, dy) => {
@@ -107,6 +111,7 @@ fn deliver<D: DataSource>(
             p.set_pointer(Some(*pointer));
             // A canvas sees the device's motion, unbounded by the screen edge.
             p.raw_motion(dx / scale, dy / scale);
+            p.web_pointer(MOVE, pointer.0, pointer.1, 0, 0);
             p.pointer_move(pointer.0, pointer.1, now_ms)?;
             mouse.moved();
         }
@@ -120,6 +125,7 @@ fn deliver<D: DataSource>(
             }
             p.set_pointer(Some(*pointer));
             if *pointer != previous {
+                p.web_pointer(MOVE, pointer.0, pointer.1, 0, 0);
                 p.pointer_move(pointer.0, pointer.1, now_ms)?;
                 mouse.moved();
             }
@@ -178,6 +184,36 @@ fn deliver<D: DataSource>(
         }
     }
     Ok(())
+}
+
+/// The person's press, release, move, wheel or key, to the frame it is
+/// over or the frame that holds the keyboard: true when the frame took it,
+/// and the presenter is not to hear it. A move goes to both.
+fn to_frame<D: DataSource>(p: &mut Presenter<D>, mouse: &mut Pointer, event: &InputEvent) -> bool {
+    use exact_painted::web_engine::pointer;
+    let (x, y) = mouse.position;
+    match *event {
+        InputEvent::MouseDown(at) => {
+            // The press is counted where it lands: a page's press counts it again.
+            let previous = mouse.previous;
+            let took = p.web_pointer(pointer::DOWN, x, y, 1, mouse.clicks(at));
+            if !took {
+                mouse.previous = previous;
+            }
+            took
+        }
+        InputEvent::TouchDown => p.web_pointer(pointer::DOWN, x, y, 1, 1),
+        InputEvent::ButtonUp => p.web_pointer(pointer::UP, x, y, 1, 0),
+        InputEvent::Aux(bit @ (2 | 4), down) => {
+            let kind = if down { pointer::DOWN } else { pointer::UP };
+            p.web_pointer(kind, x, y, if bit == 2 { 3 } else { 2 }, 1)
+        }
+        InputEvent::Wheel(dx, dy) => p.web_wheel(x, y, dx, dy),
+        InputEvent::Key {
+            code, shift, down, ..
+        } => crate::input::key(code, shift).is_some_and(|(code, key)| p.web_key(code, key, down)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +458,132 @@ component App
         forward(&mut p, false);
         assert!(on_detail(&p), "nothing further ahead");
     }
+    /// Keys from evdev or a VNC client reach the frame that holds the
+    /// keyboard with the modifiers held: Ctrl+A with Control, Shift+Tab with
+    /// Shift; a modifier released there is not left held in the presenter.
+    #[test]
+    fn a_frames_keys_from_the_display_carry_their_modifiers() {
+        let mut p = Presenter::boot_with(
+            &contract::compile("component App\n  view\n    iframe src=\"https://example.com/\" width=300 height=100\n")
+                .unwrap()
+                .encode(),
+            (),
+            (400., 500.),
+            1.,
+            PathBuf::new(),
+            PainterChoice::Cpu,
+        )
+        .unwrap()
+        .0;
+        let calls = crate::display::web_fake::serve(&mut p);
+        for _ in 0..2 {
+            p.frame();
+            p.web_turn(true);
+        }
+        let mut at = Pointer::new((50., 50.));
+        let view = ((400., 500.), 1.);
+        dispatch(
+            &mut p,
+            &mut at,
+            view,
+            InputEvent::MouseDown(std::time::SystemTime::now()),
+            0.,
+        )
+        .unwrap();
+        dispatch(&mut p, &mut at, view, InputEvent::ButtonUp, 0.).unwrap();
+        calls.take();
+        // Control+A, then Shift+Tab (evdev's 29, 30, 42 and 15).
+        for (code, shift, down) in [
+            (29, false, true),
+            (30, false, true),
+            (30, false, false),
+            (29, false, false),
+            (42, false, true),
+            (15, true, true),
+            (15, true, false),
+            (42, false, false),
+        ] {
+            let key = InputEvent::Key {
+                code,
+                shift,
+                down,
+                repeat: false,
+            };
+            dispatch(&mut p, &mut at, view, key, 0.).unwrap();
+        }
+        let modifiers = p.modifiers();
+        assert!(!modifiers.ctrl && !modifiers.shift, "released in the frame");
+        let pressed: Vec<_> = (calls.take().into_iter())
+            .filter(|c| c.contains("down: true"))
+            .map(|c| {
+                let code = c
+                    .split("code: \"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                let held = c
+                    .split("modifiers: ")
+                    .nth(1)
+                    .unwrap()
+                    .trim_end_matches(" }")
+                    .to_owned();
+                (code, held)
+            })
+            .collect();
+        let expected = [
+            ("ControlLeft", "1"),
+            ("KeyA", "1"),
+            ("ShiftLeft", "2"),
+            ("Tab", "2"),
+        ];
+        assert_eq!(pressed, expected.map(|(c, m)| (c.to_owned(), m.to_owned())));
+    }
+
+    /// A device or VNC client lost mid-press (`Cancel`) ends the press a
+    /// frame's guest holds, with a release outside its view.
+    #[test]
+    fn a_cancelled_pointer_ends_a_frames_press() {
+        let mut p = Presenter::boot_with(
+            &contract::compile("component App\n  view\n    iframe src=\"https://example.com/\" width=300 height=100\n")
+                .unwrap()
+                .encode(),
+            (),
+            (400., 500.),
+            1.,
+            PathBuf::new(),
+            PainterChoice::Cpu,
+        )
+        .unwrap()
+        .0;
+        let calls = crate::display::web_fake::serve(&mut p);
+        for _ in 0..2 {
+            p.frame();
+            p.web_turn(true);
+        }
+        let mut at = Pointer::new((50., 50.));
+        let view = ((400., 500.), 1.);
+        dispatch(
+            &mut p,
+            &mut at,
+            view,
+            InputEvent::MouseDown(std::time::SystemTime::now()),
+            0.,
+        )
+        .unwrap();
+        calls.take();
+        dispatch(&mut p, &mut at, view, InputEvent::Cancel, 0.).unwrap();
+        let calls = calls.take();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("kind: 2, x: -1.0, y: -1.0, button: 1")),
+            "{calls:?}"
+        );
+    }
+
     #[test]
     fn keypad_digits_type_into_a_focused_field() {
         let mut p = Presenter::boot_with(
