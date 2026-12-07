@@ -153,6 +153,11 @@ impl Frames {
         });
     }
 
+    /// The web view that holds the keyboard, as the host keeps it.
+    pub(crate) fn fake_focused(&self) -> Option<u32> {
+        self.focused
+    }
+
     /// Web view `id` tells `kind` with `text` from the document it shows,
     /// queued for the loop's next turn.
     pub(crate) fn fake_told(&self, id: u32, kind: u32, text: &str) {

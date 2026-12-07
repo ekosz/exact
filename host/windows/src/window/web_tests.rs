@@ -12,7 +12,9 @@ pub(super) fn run(events: &ActiveEventLoop, proxy: EventLoopProxy<crate::accessi
     a_post_after_a_src_change_reaches_the_new_document_only(events, proxy.clone());
     a_frame_mounted_unseen_loads_hidden_and_takes_posts_as_any(events, proxy.clone());
     a_message_after_one_that_changes_src_is_not_heard(events, proxy.clone());
-    a_refused_src_on_a_frame_that_showed_a_page_is_heard(events, proxy);
+    a_refused_src_on_a_frame_that_showed_a_page_is_heard(events, proxy.clone());
+    a_frames_focus_outlasts_another_frames_late_blur(events, proxy.clone());
+    tab_out_of_a_frame_moves_on_in_its_direction(events, proxy);
 }
 
 const PLACE: WebFramePlace = WebFramePlace {
@@ -271,4 +273,56 @@ fn a_refused_src_on_a_frame_that_showed_a_page_is_heard(
         runner.journal().any(|l| l.contains(&line)),
         "the journal says why"
     );
+}
+
+/// Focus moving from one frame to another can arrive as the second's focus
+/// before the first's blur: the second still holds the keyboard.
+fn a_frames_focus_outlasts_another_frames_late_blur(
+    events: &ActiveEventLoop,
+    proxy: EventLoopProxy<crate::accessibility::Event>,
+) {
+    let plan = r#"component App
+  view
+    column
+      iframe src="deck/a.html" width=100 height=50
+      iframe src="deck/b.html" width=100 height=50
+"#;
+    let mut app = framed(proxy, plan, |_| ());
+    let p = app.presenter.as_mut().unwrap();
+    let second = p.web_frames(1.).remove(1);
+    app.web.fake_frame(&second, PLACE);
+    app.web.fake_told(1, crate::web::FOCUSED, "");
+    turn(events, &mut app);
+    app.web.fake_told(2, crate::web::FOCUSED, "");
+    app.web.fake_told(1, crate::web::BLURRED, "");
+    turn(events, &mut app);
+    assert_eq!(app.web.fake_focused(), Some(2));
+}
+
+/// Tab past a frame's last element goes on to the control after the frame,
+/// and Shift+Tab before its first to the one before it.
+fn tab_out_of_a_frame_moves_on_in_its_direction(
+    events: &ActiveEventLoop,
+    proxy: EventLoopProxy<crate::accessibility::Event>,
+) {
+    let plan = r#"component App
+  view
+    column
+      button "Before" testId="before" height=30
+      iframe src="deck/a.html" width=100 height=50
+      button "After" testId="after" height=30
+"#;
+    let mut app = framed(proxy, plan, |_| ());
+    for (way, to) in [("previous", "before"), ("next", "after")] {
+        app.web.fake_told(1, crate::web::FOCUSED, "");
+        app.web.fake_told(1, crate::web::GIVE_FOCUS, way);
+        turn(events, &mut app);
+        let p = app.presenter.as_ref().unwrap();
+        let kernel = p.host().kernel();
+        let id = kernel
+            .node_by_key(kernel.find_by_test_id(to)[0])
+            .unwrap()
+            .id;
+        assert_eq!(p.focus(), Some(id), "{way}");
+    }
 }

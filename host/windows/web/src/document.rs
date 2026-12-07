@@ -41,6 +41,11 @@ pub fn source(src: &str) -> Source {
         return Source::Url("about:blank".into());
     }
     match scheme(src) {
+        Some(scheme) if ["http", "https"].contains(&scheme.as_str()) && synthetic(src) => {
+            Source::Refused(format!(
+                "{src}: {WRAPPER_HOST} is where Windows serves its frames, which an iframe cannot show"
+            ))
+        }
         Some(scheme) if ["http", "https", "data", "about", "blob"].contains(&scheme.as_str()) => {
             Source::Url(src.into())
         }
@@ -55,6 +60,19 @@ pub fn source(src: &str) -> Source {
             Source::Page,
         ),
     }
+}
+
+/// Whether `url` is on the wrapper's host or the app's pages' host, whose
+/// documents the arm alone serves: a guest there would share the wrapper's
+/// origin or the pages' origin.
+fn synthetic(url: &str) -> bool {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    host.is_some_and(|h| {
+        let h = h.trim_end_matches('.');
+        h == WRAPPER_HOST || h.ends_with(&format!(".{WRAPPER_HOST}"))
+    })
 }
 
 /// A URL's scheme, lowercased, as the URL parser reads one: letters, digits,
@@ -106,6 +124,17 @@ pub fn page_file(root: &std::path::Path, url: &str) -> Option<std::path::PathBuf
         file.push(segment);
     }
     Some(file)
+}
+
+/// `file`, a path [`page_file`] gave under `root`, with every link in it
+/// followed, if it is still inside its page tree: a symbolic link or a
+/// junction under `assets/` or `deck/` that leads out of that tree is not
+/// served. The arm reads the path this returns, not `file`.
+pub fn contained(root: &std::path::Path, file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let tree = file.strip_prefix(root).ok()?.components().next()?;
+    let tree = root.join(tree).canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    file.starts_with(&tree).then_some(file)
 }
 
 fn percent_decode(segment: &str) -> Option<String> {
@@ -249,6 +278,14 @@ pub fn wrapper(source: &Source, sandbox: Option<&str>, generation: u32) -> Strin
 </script>
 "#
     )
+}
+
+/// The app's post as the JSON `PostWebMessageAsJson` takes: a string
+/// literal, which the wrapper's `message` listener receives as that string.
+/// `PostWebMessageAsString` takes a NUL-terminated string, which would end
+/// the post at its first NUL.
+pub fn host_post(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
 }
 
 /// The page a refused `src` shows in its frame, which loads as a browser's

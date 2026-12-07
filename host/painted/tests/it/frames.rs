@@ -96,7 +96,11 @@ const HOSTED: &str = r#"component App
 "#;
 
 fn hosted() -> Presenter<()> {
-    let plan = contract::compile(HOSTED).unwrap();
+    hosted_with(HOSTED)
+}
+
+fn hosted_with(source: &str) -> Presenter<()> {
+    let plan = contract::compile(source).unwrap();
     let (mut p, error) = Presenter::boot_with(
         &plan.encode(),
         (),
@@ -192,8 +196,32 @@ fn the_absence_line_waits_for_the_engine_and_says_why() {
     p.web_engine(Ok(()));
     p.frame();
     assert!(!journal(&p).contains("keeps its box"), "{}", journal(&p));
-    let tree = exact_painted::agent::handle(&mut p, r#"{"op":"tree"}"#);
-    assert!(!tree.contains("\"unavailable\""), "{tree}");
+    for (frame, unavailable) in [("guest", false), ("clipped", false), ("tab", true)] {
+        assert_eq!(
+            tree_row(&mut p, frame)["unavailable"].as_bool(),
+            unavailable.then_some(true),
+            "{frame}"
+        );
+    }
+}
+
+/// `tree`'s row for the node with `test_id`.
+fn tree_row(p: &mut Presenter<()>, test_id: &str) -> serde_json::Value {
+    let tree = exact_painted::agent::handle(p, r#"{"op":"tree"}"#);
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let mut rows = vec![tree];
+    while let Some(row) = rows.pop() {
+        if row["props"]["testId"] == test_id {
+            return row;
+        }
+        if let Some(children) = row["children"].as_array() {
+            rows.extend(children.iter().cloned());
+        }
+        if let Some(nodes) = row["nodes"].as_array() {
+            rows.extend(nodes.iter().cloned());
+        }
+    }
+    panic!("no {test_id} in the tree");
 }
 
 /// The web view's `load`, `message`, `close` and `error` reach the frame
@@ -250,7 +278,15 @@ fn the_apps_posts_reach_the_host_in_order() {
 /// say so once while it stays, and it is not among the frames shown.
 #[test]
 fn a_partitioned_frame_is_refused_once() {
-    const LINE: &str = "iframe tab: partition \"persist:a\": this host does not yet keep an iframe's partition, so the frame is not loaded";
+    // The host's name is the presenter's to give (Windows on Windows).
+    let said = |p: &Presenter<()>| {
+        (journal(p).lines())
+            .filter(|l| l.contains("iframe tab: partition \"persist:a\": "))
+            .filter(|l| {
+                l.ends_with(" does not yet keep an iframe's partition, so the frame is not loaded")
+            })
+            .count()
+    };
     let mut p = hosted();
     p.web_engine(Ok(()));
     for _ in 0..3 {
@@ -259,10 +295,10 @@ fn a_partitioned_frame_is_refused_once() {
         p.frame();
     }
     assert_eq!(heard(&p), "NotSupportedError;");
-    assert_eq!(journal(&p).matches(LINE).count(), 1, "{}", journal(&p));
+    assert_eq!(said(&p), 1, "{}", journal(&p));
     tap(&mut p, "hide");
     assert_eq!(p.web_frames(1.).len(), 2);
-    assert_eq!(journal(&p).matches(LINE).count(), 1, "{}", journal(&p));
+    assert_eq!(said(&p), 1, "{}", journal(&p));
 }
 
 /// A frame the web view focused holds the keyboard: no painted node keeps it.
@@ -315,4 +351,86 @@ fn which_frames_are_live_and_what_they_show_needs_no_paint() {
     let plain = contract::compile("component App\n  view\n    text \"no frame\"\n").unwrap();
     p.reload(&plain.encode(), ()).unwrap();
     assert!(p.web_frames(1.).is_empty());
+}
+
+/// Tab past a web view's last element goes on to the page's next stop after
+/// the frame, and Shift+Tab before its first to the stop before it, as Tab
+/// leaves an `<iframe>`.
+#[test]
+fn tab_out_of_a_web_view_goes_on_from_the_frame() {
+    use exact_painted::presenter::WebFrameHeard::{FocusLeft, Focused};
+    let mut p = hosted_with(
+        r#"component App
+  view
+    column
+      button "Start" testId="start" height=30
+      button "Before" testId="before" height=30
+      iframe src="https://example.com/" width=300 height=100
+      button "After" testId="after" height=30
+      button "End" testId="end" height=30
+"#,
+    );
+    p.web_engine(Ok(()));
+    let frame = p.web_frames(1.).remove(0);
+    for (backward, to) in [(false, "after"), (true, "before")] {
+        assert!(p.web_frame_heard(frame.view, frame.key, frame.session, Focused(true)));
+        assert_eq!(p.focus(), None);
+        let left = FocusLeft { backward };
+        assert!(p.web_frame_heard(frame.view, frame.key, frame.session, left));
+        assert_eq!(p.focus(), Some(node(&p, to).0), "{to}");
+    }
+}
+
+/// Tab out of a web view is keyboard input the presenter never saw: the stop
+/// it lands on shows its focus ring, though the last input here was a pointer's.
+#[test]
+fn tab_out_of_a_web_view_shows_the_focus_ring() {
+    use exact_painted::presenter::WebFrameHeard::{FocusLeft, Focused};
+    let mut p = hosted_with(
+        r#"component App
+  view
+    column
+      iframe src="https://example.com/" width=300 height=100
+      button "After" testId="after" height=30
+"#,
+    );
+    p.web_engine(Ok(()));
+    let frame = p.web_frames(1.).remove(0);
+    let after = node(&p, "after").0;
+    p.tap(after).unwrap();
+    assert_eq!(p.focus(), Some(after));
+    let pressed = p.frame().data().to_vec();
+    assert!(p.web_frame_heard(frame.view, frame.key, frame.session, Focused(true)));
+    let left = FocusLeft { backward: false };
+    assert!(p.web_frame_heard(frame.view, frame.key, frame.session, left));
+    assert_eq!(p.focus(), Some(after));
+    assert!(p.frame().data() != pressed.as_slice(), "no focus ring");
+}
+
+/// A refusal whose handler changes another partitioned frame does not
+/// refuse that frame as it was: it is refused once, as it is now.
+#[test]
+fn a_frame_an_earlier_refusal_changed_is_refused_as_it_is_now() {
+    let mut p = hosted_with(
+        r#"component App
+  state heard = ""
+  state second = "https://example.org/"
+  action firstFailed(e: FrameNavigation)
+    heard = heard + "first;"
+    second = "https://example.net/"
+  action secondFailed(e: FrameNavigation)
+    heard = heard + "second;"
+  view
+    column
+      iframe src="https://example.com/" partition="persist:a" navigateerror=firstFailed width=300 height=100
+      iframe src=second partition="persist:b" navigateerror=secondFailed width=300 height=100
+      text heard testId="heard"
+"#,
+    );
+    p.web_engine(Ok(()));
+    for _ in 0..3 {
+        assert!(p.web_frames(1.).is_empty());
+        p.frame();
+    }
+    assert_eq!(heard(&p), "first;second;");
 }

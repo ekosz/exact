@@ -25,7 +25,10 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 #[cfg(test)]
@@ -39,9 +42,9 @@ const DEVELOPMENT: u32 = 2;
 const LOAD: u32 = 0;
 pub(crate) const MESSAGE: u32 = 1;
 const CLOSE: u32 = 8;
-const FOCUSED: u32 = 9;
-const BLURRED: u32 = 10;
-const GIVE_FOCUS: u32 = 11;
+pub(crate) const FOCUSED: u32 = 9;
+pub(crate) const BLURRED: u32 = 10;
+pub(crate) const GIVE_FOCUS: u32 = 11;
 pub(crate) const ERROR: u32 = 12;
 const ENGINE_READY: u32 = 20;
 const ENGINE_FAILED: u32 = 21;
@@ -71,8 +74,11 @@ impl Arm {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let path = exe.with_file_name("exact_web.dll");
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: a NUL-terminated path; the module stays loaded for the process.
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        // Its own dependencies come from its folder and the system's, never
+        // the working directory (https://learn.microsoft.com/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw).
+        let search = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        // SAFETY: a NUL-terminated absolute path; the module stays loaded for the process.
+        let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), search) };
         if module.is_null() {
             let error = std::io::Error::last_os_error();
             return Err(format!("{} did not load ({error})", path.display()));
@@ -189,8 +195,9 @@ pub(crate) struct Frames {
     documents: u32,
     /// The tree's stamp when the web views last followed it.
     followed: Option<(u64, u64)>,
-    /// A web view holds the keyboard.
-    focused: bool,
+    /// The web view that holds the keyboard: one frame's focus can arrive
+    /// before another's blur.
+    focused: Option<u32>,
     /// Nothing of the window can be seen, as the carrier's `unseen` says
     /// (minimised or hidden; winit reports no occlusion on Windows): every
     /// web view is hidden, as WebView2 in a child window is not told.
@@ -439,7 +446,6 @@ impl Frames {
                 eprintln!("exact: {}", told.text);
                 p.host_mut().log(told.text);
             }
-            GIVE_FOCUS => self.take_keyboard(),
             _ => self.frame_heard(p, told),
         }
     }
@@ -451,25 +457,44 @@ impl Frames {
             return;
         };
         let current = told.document == shown.document;
+        let (view, key, session) = (shown.view, shown.key, shown.session);
         let (kind, text) = (told.kind, told.text);
         let heard = match kind {
             LOAD if current => WebFrameHeard::Load,
             MESSAGE if current => WebFrameHeard::Message(text),
             CLOSE if current => WebFrameHeard::Close,
             ERROR if current => WebFrameHeard::Error(text),
-            FOCUSED | BLURRED => {
-                self.focused = kind == FOCUSED;
-                WebFrameHeard::Focused(self.focused)
+            FOCUSED => {
+                self.focused = Some(told.id);
+                WebFrameHeard::Focused(true)
+            }
+            BLURRED => {
+                if self.focused == Some(told.id) {
+                    self.focused = None;
+                }
+                WebFrameHeard::Focused(false)
+            }
+            GIVE_FOCUS => {
+                self.focus_window();
+                WebFrameHeard::FocusLeft {
+                    backward: text == "previous",
+                }
             }
             _ => return,
         };
-        p.web_frame_heard(shown.view, shown.key, shown.session, heard);
+        p.web_frame_heard(view, key, session, heard);
     }
 
-    /// The window takes the keyboard back from a web view that holds it: a
-    /// press on the window's own drawing, or the person tabbing out.
+    /// The window takes the keyboard back from a web view that holds it, at
+    /// a press on the window's own drawing.
     pub(crate) fn take_keyboard(&mut self) {
-        if let (true, Some((hwnd, _))) = (self.focused, self.window) {
+        if self.focused.is_some() {
+            self.focus_window();
+        }
+    }
+
+    fn focus_window(&self) {
+        if let Some((hwnd, _)) = self.window {
             // SAFETY: the app's window, on its thread.
             unsafe { SetFocus(hwnd as _) };
         }

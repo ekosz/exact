@@ -1985,8 +1985,9 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   painted over that box is hidden behind the guest. Keep painted content clear of
   a frame's box, or hide the frame (`display: none`) while something covers it.
   A Windows frame shows `http`, `https`, `data`, `about` and `blob` URLs and pages
-  under `assets/` and `deck/`; an `app:/` file fires the frame's `error`, and a
-  `partition` its `navigateerror`.
+  under `assets/` and `deck/`; an `app:/` file, or a URL on `exact.invalid` (where
+  Windows serves its frames), fires the frame's `error`, and a `partition` its
+  `navigateerror`.
 
 - **`EXACT_MAC_BIN` overrides the bundled macOS launch and skips the freshness
   check.** A bare executable named by this override has no bundled App Transport

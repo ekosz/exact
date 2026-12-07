@@ -107,6 +107,13 @@ pub enum WebFrameHeard {
     Error(String),
     /// The web view took the keyboard focus (`true`) or lost it.
     Focused(bool),
+    /// The person moved the focus out of the web view with Tab, or with
+    /// Shift+Tab (`backward`): it goes to the page's next stop after the
+    /// frame (before it), as Tab leaves an `<iframe>`'s last element.
+    FocusLeft {
+        /// Shift+Tab.
+        backward: bool,
+    },
 }
 
 impl<D: DataSource> Presenter<D> {
@@ -142,6 +149,15 @@ impl<D: DataSource> Presenter<D> {
     /// Whether a host's web view shows this host's frames.
     pub fn web_frames_shown(&self) -> bool {
         self.frames.engine == Engine::Running
+    }
+
+    /// Whether the frame at `view` is one a host's web view refuses and
+    /// never loads: a partitioned one.
+    pub(crate) fn web_frame_refused(&self, view: ViewId) -> bool {
+        self.frames.engine != Engine::Absent
+            && (self.host.kernel().node(view)).is_some_and(|n| {
+                n.node_type == NodeType::WebView && n.props.str(PropId::Partition).is_some()
+            })
     }
 
     /// Why the journal says a live frame draws nothing: `None` while a host
@@ -207,6 +223,17 @@ impl<D: DataSource> Presenter<D> {
             .retain(|key, _| partitioned.iter().any(|p| p.1 == *key));
         if self.frames.engine != Engine::Absent {
             for (view, key, name, partition, src) in partitioned {
+                // An earlier refusal's handler can commit: a frame it changed
+                // is refused as it is now, at the host's next call.
+                let kernel = self.host.kernel();
+                let same = (kernel.node(view)).is_some_and(|n| {
+                    n.key == key
+                        && n.props.str(PropId::Partition) == Some(partition.as_str())
+                        && n.props.str(PropId::Src).unwrap_or_default() == src
+                });
+                if !same {
+                    continue;
+                }
                 self.refuse_partition(view, key, name, partition, src);
             }
         }
@@ -278,6 +305,23 @@ impl<D: DataSource> Presenter<D> {
             WebFrameHeard::Error(why) => {
                 let error = Event::Media(EventKind::Error, why);
                 self.web_frame_dispatch(view, key, session, error)
+            }
+            WebFrameHeard::FocusLeft { backward } => {
+                if !self.live_frame(view, key, session) {
+                    return false;
+                }
+                self.reader_frame_focused(view, key, session, false);
+                // HTML's sequential focus navigation starting point, which
+                // Tab moves on from while nothing has the focus.
+                self.focus_start = Some(view);
+                // The guest took the Tab, so the presenter saw no key: the
+                // stop it lands on shows its ring as after any Tab.
+                self.key_shows_ring("Tab");
+                let now = self.host.now();
+                if let Some(error) = self.move_focus(backward, now) {
+                    self.host.log(error);
+                }
+                true
             }
             WebFrameHeard::Focused(focused) => {
                 if !self.live_frame(view, key, session) {

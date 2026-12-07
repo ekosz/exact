@@ -62,8 +62,9 @@ pub const CLOSE: u32 = 8;
 pub const FOCUSED: u32 = 9;
 /// The web view lost the keyboard focus.
 pub const BLURRED: u32 = 10;
-/// The person moved the focus out of the web view (Tab past its last
-/// element): the host takes it.
+/// The person moved the focus out of the web view, Tab past its last
+/// element (the text `next`) or Shift+Tab before its first (`previous`):
+/// the host takes it and moves on in that direction.
 pub const GIVE_FOCUS: u32 = 11;
 /// The frame's `src` was refused, for the event's reason: the frame shows
 /// why, and its `load` does not fire.

@@ -91,6 +91,8 @@ struct Frame {
     wrapper_url: String,
     /// The arm's own navigation to `wrapper_url` has yet to start.
     navigating: bool,
+    /// The wrapper was served to that navigation: no other request gets it.
+    wrapper_served: bool,
     /// A missing page file was said once for this document.
     missing_said: bool,
     place: Place,
@@ -300,6 +302,7 @@ pub extern "C" fn exact_web_create(id: u32, parent: isize) -> *mut c_void {
         channel: Channel::new(0, false),
         wrapper_url: String::new(),
         navigating: false,
+        wrapper_served: false,
         missing_said: false,
         place: Place::default(),
     }));
@@ -407,12 +410,26 @@ fn attach(frame: &Shared, controller: ICoreWebView2Controller) -> windows::core:
             })),
             &mut token,
         )?;
+        // The older filter is raised only for the main frame and its
+        // same-origin iframes, and a page under `app.exact.invalid` is
+        // cross-origin to its wrapper; every source kind asks the arm for
+        // that page's own requests too (ICoreWebView2_22,
+        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2_22).
+        let every_frame = webview.cast::<ICoreWebView2_22>().ok();
         for filter in [
             w!("https://exact.invalid/*"),
             w!("http://exact.invalid/*"),
             w!("https://app.exact.invalid/*"),
         ] {
-            webview.AddWebResourceRequestedFilter(filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            let all = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+            match &every_frame {
+                Some(webview) => webview.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    filter,
+                    all,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )?,
+                None => webview.AddWebResourceRequestedFilter(filter, all)?,
+            }
         }
         let weak = Rc::downgrade(frame);
         webview.add_WebResourceRequested(
@@ -509,10 +526,18 @@ fn attach(frame: &Shared, controller: ICoreWebView2Controller) -> windows::core:
         }
         controller.add_MoveFocusRequested(
             &MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
+                let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT;
                 if let Some(args) = args {
+                    args.Reason(&mut reason)?;
                     args.SetHandled(true)?;
                 }
-                emit(id, 0, GIVE_FOCUS, "");
+                let previous = reason == COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS;
+                emit(
+                    id,
+                    0,
+                    GIVE_FOCUS,
+                    if previous { "previous" } else { "next" },
+                );
                 Ok(())
             })),
             &mut token,
@@ -611,7 +636,10 @@ fn respond(
     let uri = take(uri);
     let (body, status, headers) = {
         let mut f = frame.borrow_mut();
-        if uri == f.wrapper_url {
+        // Only the arm's own navigation gets the wrapper: a guest that
+        // redirects or navigates to its URL would put a document of the
+        // wrapper's origin inside the wrapper.
+        if uri == f.wrapper_url && !std::mem::replace(&mut f.wrapper_served, true) {
             let wrapper =
                 document::wrapper(&f.source, f.sandbox.as_deref(), f.channel.generation());
             (
@@ -625,6 +653,7 @@ fn respond(
             (Vec::new(), 404, String::new())
         } else {
             let file = document::page_file(&assets, &uri);
+            let file = file.and_then(|file| document::contained(&assets, &file));
             match file.as_deref().map(std::fs::read) {
                 Some(Ok(bytes)) => {
                     let kind = document::content_type(file.as_deref().unwrap_or(&assets));
@@ -711,6 +740,7 @@ fn serve(frame: &Shared, again: bool) {
         f.wrapper_url = document::wrapper_url(f.id, generation, &f.source);
         f.missing_said = false;
         f.navigating = true;
+        f.wrapper_served = false;
         (webview, f.wrapper_url.clone())
     };
     // SAFETY: a live web view; WebView2 starts the navigation and answers later.
@@ -865,7 +895,8 @@ pub unsafe extern "C" fn exact_web_post_message(
         f.channel.takes_posts().then(|| f.webview.clone()).flatten()
     };
     if let Some(webview) = webview {
-        let _ = unsafe { webview.PostWebMessageAsString(&HSTRING::from(message)) };
+        let json = HSTRING::from(document::host_post(&message));
+        let _ = unsafe { webview.PostWebMessageAsJson(&json) };
     }
 }
 

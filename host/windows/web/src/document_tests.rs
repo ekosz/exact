@@ -28,6 +28,9 @@ fn a_src_is_a_url_as_written_a_page_of_the_app_or_refused() {
         "index.html",
         "deck/../secret.html",
         "//example.com/deck/x.html",
+        "https://exact.invalid/frame/1/1/index.html",
+        "http://EXACT.invalid./frame/1/1/index.html",
+        "https://app.exact.invalid/deck/index.html",
     ] {
         assert!(matches!(source(refused), Source::Refused(_)), "{refused}");
     }
@@ -54,6 +57,49 @@ fn a_page_request_reads_a_file_under_the_page_trees_only() {
         "http://app.exact.invalid/deck/index.html",
     ] {
         assert_eq!(page_file(root, outside), None, "{outside}");
+    }
+}
+
+/// A link under a page tree is followed only as far as the tree: a file
+/// it leads to outside is not served, one inside is, at its own path.
+#[cfg(unix)]
+#[test]
+fn a_page_file_through_a_link_out_of_its_tree_is_not_served() {
+    let root = std::env::temp_dir().join(format!("exact-web-contained-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (deck, outside) = (root.join("deck"), root.join("outside"));
+    std::fs::create_dir_all(deck.join("inner")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(deck.join("inner").join("page.html"), "in").unwrap();
+    std::fs::write(outside.join("secret.txt"), "out").unwrap();
+    std::os::unix::fs::symlink(&outside, deck.join("out")).unwrap();
+    std::os::unix::fs::symlink(deck.join("inner"), deck.join("alias")).unwrap();
+    let served = |url: &str| page_file(&root, url).and_then(|f| contained(&root, &f));
+    assert_eq!(
+        served("https://app.exact.invalid/deck/out/secret.txt"),
+        None
+    );
+    let inner = deck.join("inner").join("page.html").canonicalize().unwrap();
+    assert_eq!(
+        served("https://app.exact.invalid/deck/alias/page.html"),
+        Some(inner.clone())
+    );
+    assert_eq!(
+        served("https://app.exact.invalid/deck/inner/page.html"),
+        Some(inner)
+    );
+    assert_eq!(served("https://app.exact.invalid/deck/missing.html"), None);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The app's post reaches the wrapper whole, as a string, NULs included.
+#[test]
+fn a_post_is_a_json_string_with_no_nul_in_it() {
+    for text in ["hello", "x\0y", "\"quoted\" <b>", ""] {
+        let json = host_post(text);
+        assert!(!json.contains('\0'), "{json:?}");
+        let back: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.as_str(), Some(text), "{json}");
     }
 }
 
