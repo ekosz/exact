@@ -110,6 +110,27 @@ pub fn keycode(code: &str) -> u32 {
     evdev + 8
 }
 
+/// The keysym of a key the DOM names by `code` and `key`: the keypad's own
+/// (`XK_KP_Enter`, `XK_KP_0`…), which WebKit reports at `location` 3, for a
+/// key of the keypad with Num Lock on; else [`keysym`]'s.
+pub fn keysym_at(code: &str, key: &str) -> u32 {
+    let keypad = match (code, key) {
+        ("NumpadEnter", _) => 0xff8d,
+        ("NumpadMultiply", "*") => 0xffaa,
+        ("NumpadAdd", "+") => 0xffab,
+        ("NumpadSubtract", "-") => 0xffad,
+        ("NumpadDecimal", "." | ",") => 0xffae,
+        ("NumpadDivide", "/") => 0xffaf,
+        (code, key) => match (code.strip_prefix("Numpad"), key.as_bytes()) {
+            (Some(digit), [d]) if digit.as_bytes() == [*d] && d.is_ascii_digit() => {
+                0xffb0 + u32::from(d - b'0')
+            }
+            _ => return keysym(key),
+        },
+    };
+    keypad
+}
+
 /// The keysym of a DOM `key`: a character's own (Latin-1 by its code point,
 /// the rest as `0x01000000` plus it, as `xkb_utf32_to_keysym` gives), or a
 /// named key's; 0 (`NoSymbol`) when unknown.
@@ -179,5 +200,18 @@ mod tests {
         assert_eq!(keysym(" "), 0x20);
         assert_eq!((keycode("Space"), keysym("Space")), (65, 0x20));
         assert_eq!((keycode("Lang1"), keysym("Unidentified")), (0, 0));
+    }
+
+    #[test]
+    fn a_keypad_key_is_the_keypads_keysym() {
+        assert_eq!(keysym_at("NumpadEnter", "Enter"), 0xff8d);
+        assert_eq!(keysym_at("Numpad7", "7"), 0xffb7);
+        assert_eq!(keysym_at("Numpad0", "0"), 0xffb0);
+        assert_eq!(keysym_at("NumpadDecimal", "."), 0xffae);
+        assert_eq!(keysym_at("NumpadAdd", "+"), 0xffab);
+        assert_eq!(keysym_at("Enter", "Enter"), 0xff0d);
+        assert_eq!(keysym_at("Digit7", "7"), 0x37);
+        // With Num Lock off the keypad's 7 is Home, as the key says.
+        assert_eq!(keysym_at("Numpad7", "Home"), 0xff50);
     }
 }

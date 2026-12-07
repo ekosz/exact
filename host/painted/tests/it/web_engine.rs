@@ -35,6 +35,10 @@ struct Shared {
     calls: Vec<Call>,
     tell: Option<Tell>,
     pictures: std::collections::BTreeMap<u32, Picture>,
+    /// The document each frame was last shown.
+    documents: std::collections::BTreeMap<u32, u32>,
+    /// A colour each frame draws in as soon as it is placed, if any.
+    auto: Option<[u8; 4]>,
 }
 
 #[derive(Clone, Default)]
@@ -54,15 +58,28 @@ impl Fake {
             text,
         });
     }
-    /// Frame `id` drew a picture of `size` in one colour, `changed` of it new.
+    /// Frame `id` drew a picture of `size` in one colour, `changed` of it new,
+    /// of the document it was last shown.
     fn draw(&self, id: u32, size: (u32, u32), rgba: [u8; 4], changed: [i32; 4]) {
+        let document = self
+            .0
+            .lock()
+            .unwrap()
+            .documents
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
+        self.draw_of(id, document, size, rgba, changed);
+    }
+    /// The same, of document `document`.
+    fn draw_of(&self, id: u32, document: u32, size: (u32, u32), rgba: [u8; 4], changed: [i32; 4]) {
         let picture = Picture {
             size,
             rgba,
             changed,
         };
         self.0.lock().unwrap().pictures.insert(id, picture);
-        self.tell(id, 0, told::FRAME, "");
+        self.tell(id, document, told::FRAME, "");
     }
 }
 
@@ -77,14 +94,32 @@ impl Engine for Fake {
     }
     fn show(&mut self, id: u32, src: &str, sandbox: Option<&str>, document: u32) {
         let call = Call::Show(id, src.into(), sandbox.map(str::to_owned), document);
-        self.0.lock().unwrap().calls.push(call);
+        let mut shared = self.0.lock().unwrap();
+        shared.calls.push(call);
+        shared.documents.insert(id, document);
     }
     fn place(&mut self, id: u32, size: [i32; 2], _: f32, shown: bool) {
-        self.0
-            .lock()
-            .unwrap()
-            .calls
-            .push(Call::Place(id, size, shown));
+        let auto = {
+            let mut shared = self.0.lock().unwrap();
+            shared.calls.push(Call::Place(id, size, shown));
+            shared.auto.filter(|_| shown)
+        };
+        if let Some(rgba) = auto {
+            // As the engine does: a blank picture, the page's `load`, then
+            // its picture.
+            let size = (size[0] as u32, size[1] as u32);
+            let document = self
+                .0
+                .lock()
+                .unwrap()
+                .documents
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            self.draw(id, size, [0, 0, 0, 0], [0, 0, size.0 as i32, size.1 as i32]);
+            self.tell(id, document, told::LOAD, "");
+            self.draw(id, size, rgba, [0, 0, size.0 as i32, size.1 as i32]);
+        }
     }
     fn seen(&mut self, seen: bool) {
         self.0.lock().unwrap().calls.push(Call::Seen(seen));
@@ -697,4 +732,198 @@ fn a_lost_pointer_ends_a_frames_press_without_a_click() {
     p.web_turn(true);
     assert!(ended(&fake.calls()));
     assert!(!p.web_pointer(pointer::UP, 50., 140., 1, 0));
+}
+
+/// A select whose painted menu opens over a frame.
+const MENU: &str = r##"component App
+  state pick = "a"
+  action choose(v: string)
+    pick = v
+  view
+    column
+      select value=pick change=choose testId="pick" height=30
+        option "Alpha" value="a"
+        option "Beta" value="b"
+        option "Gamma" value="c"
+      iframe id="guest" src="https://example.com/" width=300 height=200 testId="guest"
+"##;
+
+/// A press on an open select menu over a frame is the menu's, not the
+/// guest's.
+#[test]
+fn an_open_menu_over_a_frame_takes_the_press() {
+    let (mut p, fake) = boot_with(MENU);
+    fake.calls();
+    assert!(
+        p.web_pointer(pointer::DOWN, 50., 60., 1, 1),
+        "the frame, menu closed"
+    );
+    assert!(p.web_pointer(pointer::UP, 50., 60., 1, 0));
+    p.tap(node(&p, "pick")).unwrap();
+    p.frame();
+    fake.calls();
+    assert!(
+        !p.web_pointer(pointer::DOWN, 50., 60., 1, 1),
+        "the open menu's"
+    );
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, Call::Input(_, Input::Pointer { .. }))));
+}
+
+/// Buttons held together are one capture, released one by one, and each
+/// event carries the buttons held, not the primary's for any.
+#[test]
+fn a_chord_of_buttons_is_one_capture_with_each_buttons_modifier() {
+    let (mut p, fake) = boot_with(FOCUS);
+    let guest = frame_id(&fake.calls(), "https://example.com/");
+    let (one, three) = (modifiers::BUTTON1, modifiers::BUTTON1 << 2);
+    assert!(p.web_pointer(pointer::DOWN, 50., 140., 1, 1));
+    assert!(p.web_pointer(pointer::DOWN, 60., 140., 3, 1));
+    assert!(p.web_pointer(pointer::UP, 60., 140., 3, 0));
+    p.web_pointer(pointer::MOVE, 70., 140., 0, 0);
+    assert!(
+        p.web_pointer(pointer::UP, 70., 140., 1, 0),
+        "the frame still holds it"
+    );
+    // A secondary drag alone carries the secondary's bit.
+    assert!(p.web_pointer(pointer::DOWN, 50., 140., 3, 1));
+    p.web_pointer(pointer::MOVE, 55., 140., 0, 0);
+    assert!(p.web_pointer(pointer::UP, 55., 140., 3, 0));
+    let seen: Vec<_> = (fake.calls().into_iter())
+        .filter_map(|c| match c {
+            Call::Input(
+                id,
+                Input::Pointer {
+                    kind,
+                    button,
+                    modifiers,
+                    ..
+                },
+            ) if id == guest => Some((kind, button, modifiers)),
+            _ => None,
+        })
+        .collect();
+    use pointer::{DOWN, MOVE, UP};
+    assert_eq!(
+        seen,
+        [
+            (DOWN, 1, one),
+            (DOWN, 3, one | three),
+            (UP, 3, one),
+            (MOVE, 0, one),
+            (UP, 1, 0),
+            (DOWN, 3, three),
+            (MOVE, 0, three),
+            (UP, 3, 0),
+        ]
+    );
+}
+
+/// A frame that lost the keyboard before its Tab out arrived moves no
+/// focus.
+#[test]
+fn a_late_tab_out_of_a_frame_moves_no_focus() {
+    let (mut p, fake) = boot_with(FOCUS);
+    let guest = frame_id(&fake.calls(), "https://example.com/");
+    assert!(p.web_pointer(pointer::DOWN, 50., 140., 1, 1));
+    assert!(p.web_pointer(pointer::UP, 50., 140., 1, 0));
+    assert!(
+        !p.web_pointer(pointer::DOWN, 380., 380., 1, 1),
+        "the page's"
+    );
+    p.web_pointer(pointer::UP, 380., 380., 1, 0);
+    assert_eq!(p.focus(), None);
+    fake.tell(guest, 0, told::GIVE_FOCUS, "next");
+    p.web_turn(true);
+    assert_eq!(p.focus(), None);
+}
+
+fn red(p: &mut Presenter<()>, (x, y): (u32, u32)) -> bool {
+    let frame = p.frame();
+    let c = frame.pixel(x, y).unwrap().demultiply();
+    (c.red(), c.green(), c.blue()) == (255, 0, 0)
+}
+
+/// A new `src` takes the old document's picture away at once, and a picture
+/// of the old document that arrives after is dropped (but taken, so the
+/// engine draws on).
+#[test]
+fn a_new_src_shows_no_picture_of_the_old_document() {
+    let (mut p, fake) = boot(1.);
+    fake.draw(1, (300, 100), [255, 0, 0, 255], [0, 0, 300, 100]);
+    p.web_turn(true);
+    assert!(red(&mut p, (100, 80)));
+    tap(&mut p, "move");
+    p.web_turn(true);
+    assert!(p.dirty());
+    assert!(!red(&mut p, (100, 80)), "the old picture is gone");
+    fake.calls();
+    fake.draw_of(1, 1, (300, 100), [255, 0, 0, 255], [0, 0, 300, 100]);
+    p.web_turn(true);
+    assert!(fake.calls().contains(&Call::Take(1, true)), "taken");
+    assert!(!red(&mut p, (100, 80)), "and dropped");
+    fake.draw(1, (300, 100), [255, 0, 0, 255], [0, 0, 300, 100]);
+    p.web_turn(true);
+    assert!(red(&mut p, (100, 80)), "the new document's");
+}
+
+/// A reloaded runner's frame of the same allocation shows none of the old
+/// session's picture, even in the paint before its frames follow.
+#[test]
+fn a_reload_shows_no_picture_of_the_old_session() {
+    let (mut p, fake) = boot(1.);
+    fake.draw(1, (300, 100), [255, 0, 0, 255], [0, 0, 300, 100]);
+    p.web_turn(true);
+    assert!(red(&mut p, (100, 80)));
+    p.reload(&contract::compile(APP).unwrap().encode(), ())
+        .unwrap();
+    assert!(!red(&mut p, (100, 80)));
+}
+
+/// A one-shot picture waits until each shown frame has drawn its page, and
+/// not at all when the engine is missing.
+#[test]
+fn a_one_shot_picture_waits_for_its_frames() {
+    let plan = contract::compile(APP).unwrap();
+    let (mut p, _) = Presenter::<()>::boot_with(
+        &plan.encode(),
+        (),
+        (300., 400.),
+        1.,
+        std::path::PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().auto = Some([255, 0, 0, 255]);
+    let engine = fake.clone();
+    p.serve_web_engine(
+        Box::new(move || Ok(Box::new(engine) as Box<dyn Engine>)),
+        std::path::PathBuf::new(),
+        true,
+        false,
+    );
+    p.wait_web_frames(std::time::Duration::from_secs(5));
+    assert!(red(&mut p, (100, 80)));
+
+    let (mut p, _) = Presenter::<()>::boot_with(
+        &plan.encode(),
+        (),
+        (300., 400.),
+        1.,
+        std::path::PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    p.serve_web_engine(
+        Box::new(|| Err("not here".into())),
+        std::path::PathBuf::new(),
+        true,
+        false,
+    );
+    let started = std::time::Instant::now();
+    p.wait_web_frames(std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }

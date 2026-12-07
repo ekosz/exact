@@ -15,6 +15,7 @@ pub struct CanvasUpdate {
 impl CanvasUpdate {
     /// A revision after `previous` (0: none) in which `area`, `[x, y,
     /// width, height]`, changed: a picture a host copies in itself.
+    #[cfg(target_os = "linux")]
     pub(crate) fn changed(previous: u64, [x, y, width, height]: [i32; 4]) -> Self {
         let area = IntRect::from_xywh(x, y, width.max(0) as u32, height.max(0) as u32);
         Self {
@@ -24,6 +25,7 @@ impl CanvasUpdate {
     }
 
     /// This revision.
+    #[cfg(target_os = "linux")]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

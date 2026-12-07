@@ -228,7 +228,6 @@ mod module {
         focus: unsafe extern "C" fn(u32, u32),
         take: unsafe extern "C" fn(u32, *mut u8, u32, u32, u32, u32, *mut i32) -> u32,
         destroy: unsafe extern "C" fn(u32),
-        _library: Library,
     }
 
     impl Module {
@@ -239,6 +238,10 @@ mod module {
             // SAFETY: the app's own module, its ABI checked before any other call.
             let library = unsafe { Library::new(&path) }
                 .map_err(|e| format!("{} did not load ({e})", path.display()))?;
+            // Never unloaded: its thread runs WebKit's main loop, and the
+            // types it registers live in GObject's, for the rest of the
+            // process. Dropping the engine closes its frames, not the module.
+            let library: &'static Library = Box::leak(Box::new(library));
             let missing = |name: &str| format!("{} has no {name}", path.display());
             macro_rules! entry {
                 ($name:literal) => {
@@ -267,7 +270,6 @@ mod module {
                 focus: entry!("exact_web_focus"),
                 take: entry!("exact_web_take_frame"),
                 destroy: entry!("exact_web_destroy"),
-                _library: library,
             })
         }
     }

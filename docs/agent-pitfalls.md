@@ -1990,13 +1990,16 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   `navigateerror`.
 
 - **On Linux an `iframe` needs the system's WPE WebKit 2.54 or later.** Debian
-  packages it (`libwpewebkit-2.0-1`); Ubuntu and Fedora do not yet, and there the
+  testing (forky) and unstable (sid) package it (`libwpewebkit-2.0-1`); Debian 13
+  (trixie) has 2.48, and Ubuntu and Fedora do not package it yet. There the
   frame keeps its box, draws nothing, `tree` calls it `unavailable`, and the
   journal says why once. WebKit's sandbox (bubblewrap) must be allowed to make
   namespaces: in a container with Docker's default confinement the frame is
   unavailable, and the journal says so. The guest loads on real time: drive it
   with `clock +N real`, not `clock settle`. The agent's `tap` and `type` act on the
-  app, never on the guest; only the person's own pointer and keys reach it. The
+  app, never on the guest; only the person's own pointer and keys reach it, and
+  a press in a frame gives it the keyboard (Tab leaves a frame but does not
+  enter one). The
   sources and refusals are Windows' (`app:/` and `exact.invalid` fire `error`, a
   `partition` its `navigateerror`), and an app's pages are served at
   `exact-app://app`, as on Apple.

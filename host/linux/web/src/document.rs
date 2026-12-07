@@ -140,14 +140,16 @@ pub fn page_file(root: &std::path::Path, url: &str) -> Option<std::path::PathBuf
 }
 
 /// `file`, a path [`page_file`] gave under `root`, with every link in it
-/// followed, if it is still inside its page tree: a symbolic link under
-/// `assets/` or `deck/` that leads out of that tree is not served. The
-/// module reads the path this returns, not `file`.
+/// followed, if it is still inside its page tree and the tree inside
+/// `root`: a symbolic link under `assets/` or `deck/` that leads out of that
+/// tree is not served, nor is a tree that is itself a link out of `root`.
+/// The module reads the path this returns, not `file`.
 pub fn contained(root: &std::path::Path, file: &std::path::Path) -> Option<std::path::PathBuf> {
-    let tree = file.strip_prefix(root).ok()?.components().next()?;
-    let tree = root.join(tree).canonicalize().ok()?;
+    let name = file.strip_prefix(root).ok()?.components().next()?;
+    let root = root.canonicalize().ok()?;
+    let tree = root.join(name).canonicalize().ok()?;
     let file = file.canonicalize().ok()?;
-    file.starts_with(&tree).then_some(file)
+    (tree.starts_with(&root) && file.starts_with(&tree)).then_some(file)
 }
 
 fn percent_decode(segment: &str) -> Option<String> {
@@ -280,8 +282,19 @@ pub fn wrapper(source: &Source, sandbox: Option<&str>, generation: u32, token: &
     if (closed || (!committed && !connected) || guestOrigin === null || typeof text !== 'string') return;
     inner().contentWindow.postMessage(text, guestOrigin === 'null' ? '*' : guestOrigin);
   }};
+  let started = 0;
   addEventListener('message', event => {{
-    if (event.source !== inner()?.contentWindow || closed || guestOrigin === null || event.origin !== guestOrigin) return;
+    if (event.source !== inner()?.contentWindow) return;
+    // The module's script in the guest says a document started: after the
+    // first, the guest replaced its document, and the channel closes before
+    // a post made after that can reach the replacement. A guest that says
+    // it too closes only its own channel.
+    const data = event.data;
+    if (data !== null && typeof data === 'object' && data.exactGuestStarted === true) {{
+      if (started++) window.__exactRevokeGuest();
+      return;
+    }}
+    if (closed || guestOrigin === null || event.origin !== guestOrigin) return;
     connected = true;
     let payload = event.data;
     if (typeof payload !== 'string') {{
@@ -344,10 +357,12 @@ fn script_string(value: Option<&str>) -> String {
 
 /// The script every frame runs, in a world of the module's own, as each of
 /// its documents starts: the wrapper's inner frame (the guest's, a child of
-/// the top) says so, which no page script can do or prevent. A frame's
-/// initial empty document runs no user script.
-pub const GUEST_STARTED: &str =
-    "if (window !== top && parent === top) webkit.messageHandlers.exactGuest.postMessage('started');";
+/// the top) tells the module its scheme, which no page script can do or
+/// prevent, and tells the wrapper, before the document's own scripts run.
+/// A frame's initial empty document runs no user script.
+pub const GUEST_STARTED: &str = "if (window !== top && parent === top) { \
+webkit.messageHandlers.exactGuest.postMessage(location.protocol); \
+parent.postMessage({exactGuestStarted: true}, '*'); }";
 
 /// The world [`GUEST_STARTED`] runs in, and its message handler's.
 pub const GUEST_WORLD: &str = "exact-guest";

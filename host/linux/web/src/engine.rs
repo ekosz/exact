@@ -166,6 +166,12 @@ struct Frame {
     committing: bool,
     committed: bool,
     missing_said: bool,
+    /// The guest's current document is one of the app's pages, which alone
+    /// may read the app's pages; a replacement elsewhere may not.
+    bundled: bool,
+    /// The host's number for the document the frame's pictures now show:
+    /// the one whose wrapper last committed.
+    pictured: u32,
     /// The content box in CSS pixels, its scale, and whether it is shown.
     size: (i32, i32),
     scale: f64,
@@ -327,11 +333,18 @@ fn start(folder: PathBuf, assets: PathBuf, flags: u32) -> Result<Ptr, String> {
 /// before WebKit tries. A person who turned WebKit's sandbox off for
 /// themselves (`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`) is not asked.
 fn sandbox() -> Result<(), String> {
-    if std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_some() {
+    // Inside Flatpak or Snap WebKit starts its processes through the
+    // sandbox it is in, not bubblewrap.
+    let contained =
+        std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some();
+    if contained || std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_some() {
         return Ok(());
     }
-    const BWRAP: &str = "/usr/bin/bwrap";
-    let probe = std::process::Command::new(BWRAP)
+    let path = std::env::var_os("PATH");
+    let Some(bwrap) = bwrap(path.as_deref(), |p| p.is_file()) else {
+        return Err("WebKit's sandbox, bubblewrap (bwrap), is not installed".into());
+    };
+    let probe = std::process::Command::new(&bwrap)
         .args([
             "--unshare-all",
             "--die-with-parent",
@@ -352,8 +365,26 @@ fn sandbox() -> Result<(), String> {
                 "WebKit's sandbox cannot start its processes here ({said})"
             ))
         }
-        Err(e) => Err(format!("WebKit's sandbox, {BWRAP}, did not run ({e})")),
+        Err(e) => Err(format!(
+            "WebKit's sandbox, {}, did not run ({e})",
+            bwrap.display()
+        )),
     }
+}
+
+/// The bubblewrap WebKit runs: `/usr/bin/bwrap`, where distributions build
+/// WebKit to find it, else the first on `path`.
+fn bwrap(
+    path: Option<&std::ffi::OsStr>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    let usual = PathBuf::from("/usr/bin/bwrap");
+    if exists(&usual) {
+        return Some(usual);
+    }
+    std::env::split_paths(path?)
+        .map(|dir| dir.join("bwrap"))
+        .find(|candidate| exists(candidate))
 }
 
 /// # Safety
@@ -523,6 +554,8 @@ fn create(id: u32) {
                 committing: false,
                 committed: false,
                 missing_said: false,
+                bundled: false,
+                pictured: 0,
                 size: (300, 150),
                 scale: 1.,
                 shown: false,
@@ -561,18 +594,12 @@ pub unsafe extern "C" fn exact_web_show(
     });
 }
 
-/// A token no guest can guess, which the wrapper holds.
-fn token() -> String {
-    use std::io::Read;
+/// A token no guest can guess, which the wrapper holds, from the system's
+/// random source (`getrandom(2)`); `None` when it has none to give.
+fn token() -> Option<String> {
     let mut bytes = [0u8; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        bytes[..16].copy_from_slice(&now.as_nanos().to_le_bytes());
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Serves a new document when what the frame shows changed, or `again`
@@ -583,6 +610,9 @@ fn serve(id: u32, again: bool) {
         if f.served.as_ref() == Some(&wanted) && !again {
             // Asked again for what it shows: the same document, by the host's new number.
             f.served_document = f.document;
+            if f.committed {
+                f.pictured = f.document;
+            }
             return None;
         }
         if f.served.is_none() && wanted.0.is_none() {
@@ -600,7 +630,13 @@ fn serve(id: u32, again: bool) {
             _ => None,
         };
         let suppress = refused.is_some() || again && f.channel.loaded();
-        f.channel = Channel::new(f.channel.generation() + 1, token(), suppress);
+        // No wrapper is served whose bridge a guest could guess: the frame
+        // stays empty and says why.
+        let Some(token) = token() else {
+            return Some(Err(()));
+        };
+        f.channel = Channel::new(f.channel.generation() + 1, token, suppress);
+        f.bundled = matches!(f.source, Source::Page(_));
         let generation = f.channel.generation();
         let url = document::wrapper_url(id, generation, &f.source);
         let html = document::wrapper(
@@ -610,10 +646,15 @@ fn serve(id: u32, again: bool) {
             f.channel.token(),
         );
         (f.serving, f.committing, f.committed, f.missing_said) = (true, false, false, false);
-        Some((f.web, html, url, refused, f.served_document))
+        Some(Ok((f.web, html, url, refused, f.served_document)))
     });
-    let Some(Some((web, html, url, refused, served))) = load else {
-        return;
+    let (web, html, url, refused, served) = match load {
+        Some(Some(Ok(load))) => load,
+        Some(Some(Err(()))) => {
+            let line = "iframe: the system gave no random number for the frame's bridge, so it shows nothing";
+            return emit(id, 0, LOG, line);
+        }
+        _ => return,
     };
     // A refusal is said once for its document, not again when it is served
     // again.
@@ -639,7 +680,7 @@ unsafe extern "C" fn load_changed(web: Ptr, event: u32, data: Ptr) {
         }
         api::WEBKIT_LOAD_STARTED => Some(false),
         api::WEBKIT_LOAD_COMMITTED if f.committing => {
-            (f.committing, f.committed) = (false, true);
+            (f.committing, f.committed, f.pictured) = (false, true, f.served_document);
             None
         }
         api::WEBKIT_LOAD_COMMITTED if !f.serving => Some(true),
@@ -687,10 +728,24 @@ unsafe extern "C" fn bridge(_: Ptr, value: Ptr, data: Ptr) {
 /// A guest document started in the wrapper's inner frame: after the first,
 /// the guest replaced its document, and its channel closes before the
 /// replacement can post (the wrapper closes it at its `load` otherwise).
-unsafe extern "C" fn guest(_: Ptr, _: Ptr, data: Ptr) {
+unsafe extern "C" fn guest(_: Ptr, value: Ptr, data: Ptr) {
     let id = data as usize as u32;
+    let api = api();
+    // SAFETY: the message's value; its string is GLib's to free.
+    let scheme = unsafe {
+        let raw = (api.jsc_value_to_string)(value);
+        let text = api::text(raw);
+        (api.g_free)(raw.cast());
+        text
+    };
     let closed = frame(id, |f| {
-        (f.committed && f.channel.navigation_started()).then_some((f.web, f.served_document))
+        if !f.committed {
+            return None;
+        }
+        f.bundled = f.bundled && scheme == format!("{}:", document::PAGES_SCHEME);
+        f.channel
+            .navigation_started()
+            .then_some((f.web, f.served_document))
     });
     if let Some(Some((web, document))) = closed {
         emit(id, document, CLOSE, "");
@@ -783,8 +838,9 @@ unsafe extern "C" fn terminated(_: Ptr, reason: u32, data: Ptr) {
 }
 
 /// Answers a request for one of the app's pages, from the files under the
-/// assets folder, while its frame shows such a page: a remote guest cannot
-/// read them through this scheme.
+/// assets folder, while its frame's guest shows such a page: a remote guest,
+/// or a page's replacement elsewhere, cannot read them through this scheme.
+/// A worker's request names no web view and is refused.
 unsafe extern "C" fn page_request(request: Ptr, _: Ptr) {
     let api = api();
     // SAFETY: the request of the handler.
@@ -796,7 +852,8 @@ unsafe extern "C" fn page_request(request: Ptr, _: Ptr) {
     };
     let found = engine(|e| {
         let (id, f) = e.frames.iter().find(|(_, f)| f.web == web)?;
-        Some((*id, matches!(f.source, Source::Page(_)), e.assets.clone()))
+        let page = matches!(f.source, Source::Page(_)) && f.bundled;
+        Some((*id, page, e.assets.clone()))
     })
     .flatten();
     let read = found.as_ref().and_then(|(_, page, assets)| {
@@ -994,7 +1051,10 @@ pub unsafe extern "C" fn exact_web_key(
 ) {
     // SAFETY: the caller's.
     let (code, key) = unsafe { (string(code, code_len), string(key, key_len)) };
-    let (keycode, keysym) = (crate::keys::keycode(&code), crate::keys::keysym(&key));
+    let (keycode, keysym) = (
+        crate::keys::keycode(&code),
+        crate::keys::keysym_at(&code, &key),
+    );
     later(move || {
         deliver(id, |api, view, time| {
             let kind = if down != 0 {
@@ -1085,12 +1145,15 @@ fn rendered(view: Ptr, buffer: Ptr, damage: &[WPERectangle]) {
         }
         let mut len = 0;
         let data = (api.g_bytes_get_data)(pixels, &mut len);
-        let stride =
-            if (api.g_type_check_instance_is_a)(buffer, (api.wpe_buffer_shm_get_type)()) != 0 {
-                (api.wpe_buffer_shm_get_stride)(buffer) as usize
-            } else {
-                len / height as usize
-            };
+        // `wpe_buffer_import_to_pixels` gives the rows packed, four bytes a
+        // pixel, whatever the buffer's own stride (WPEBufferSHM.cpp, 2.54).
+        let stride = width as usize * 4;
+        if len < stride * height as usize {
+            let line = format!("iframe: a {width}x{height} picture came with {len} bytes");
+            emit(id, 0, LOG, &line);
+            shown(view, buffer);
+            return;
+        }
         // No rectangle: all of it changed.
         let mut area = None;
         for r in damage {
@@ -1122,7 +1185,9 @@ fn rendered(view: Ptr, buffer: Ptr, damage: &[WPERectangle]) {
     if let Some(buffer) = replaced {
         acknowledge(id, buffer);
     }
-    emit(id, 0, FRAME, "");
+    // The document the picture is of: the host keeps none of an older one.
+    let pictured = frame(id, |f| f.pictured).unwrap_or(0);
+    emit(id, pictured, FRAME, "");
 }
 
 /// Tells WebKit the buffer was shown and is free, without a picture taken.

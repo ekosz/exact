@@ -41,8 +41,13 @@ struct Shown {
     place: Option<WebFramePlace>,
     space: Option<Space>,
     scale: f32,
-    /// A picture waits to be taken.
+    /// A picture waits to be taken, and the document it is of.
     picture: bool,
+    pictured: u32,
+    /// The document loaded (or its `src` was refused), and when a picture
+    /// of it was last taken since.
+    loaded: bool,
+    drawn: Option<std::time::Instant>,
     /// The CSS cursor its guest asked for.
     cursor: Option<String>,
 }
@@ -80,10 +85,10 @@ pub(crate) struct Driven {
     followed: Option<(u64, u64)>,
     /// The frame that holds the keyboard, after a press in it.
     keyboard: Option<u32>,
-    /// The frame a press began in, which has the pointer until its release,
-    /// and the button pressed.
+    /// The frame a press began in, which has the pointer until every
+    /// button is released, and the buttons held, as [`modifiers`]' bits.
     pressed: Option<u32>,
-    button: u32,
+    buttons: u32,
     /// The frame under the pointer.
     hovered: Option<u32>,
     seen: Option<bool>,
@@ -138,7 +143,7 @@ impl<D: DataSource> Presenter<D> {
             followed: None,
             keyboard: None,
             pressed: None,
-            button: 0,
+            buttons: 0,
             hovered: None,
             seen: None,
         }));
@@ -179,6 +184,42 @@ impl<D: DataSource> Presenter<D> {
         took
     }
 
+    /// Before a one-shot picture (`EXACT_SHOT`, a smoke run): the frames run,
+    /// painted and placed, until each shown frame has drawn its page, the
+    /// engine says it cannot, or `within` passes.
+    pub fn wait_web_frames(&mut self, within: std::time::Duration) {
+        let until = std::time::Instant::now() + within;
+        loop {
+            let _ = self.frame();
+            self.web_turn(true);
+            if self.web_frames_drawn() || std::time::Instant::now() >= until {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// Whether every shown frame's page has loaded and its pictures have
+    /// settled, or none will come.
+    fn web_frames_drawn(&self) -> bool {
+        let Some(driven) = self.frames.driven.as_ref() else {
+            return true;
+        };
+        if self.frame_absence_reason().is_some() || driven.load.is_none() && driven.engine.is_none()
+        {
+            return true;
+        }
+        if driven.shown.is_empty() {
+            return !self.host.kernel().has_type(NodeType::WebView);
+        }
+        // A page draws a few pictures before its content: it is drawn once
+        // a picture taken after it loaded is the last for a moment.
+        let settled = std::time::Duration::from_millis(150);
+        (driven.shown.iter())
+            .filter(|s| s.space.is_some())
+            .all(|s| !s.picture && s.drawn.is_some_and(|at| at.elapsed() >= settled))
+    }
+
     /// The person's pointer was lost, as [`Self::pointer_lost`] hears it.
     pub(crate) fn web_pointer_lost(&mut self) {
         if let Some(driven) = self.frames.driven.as_mut() {
@@ -212,7 +253,7 @@ impl<D: DataSource> Presenter<D> {
         // own keys do (`hardware_key`): the guest's keys carry them, and a
         // modifier released in the guest is not held after.
         self.hold_modifier(code, down);
-        let modifiers = held(self, false);
+        let modifiers = held(self);
         let Some(engine) = (self.frames.driven.as_mut()).and_then(|d| d.engine.as_mut()) else {
             return false;
         };
@@ -242,16 +283,23 @@ impl<D: DataSource> Presenter<D> {
     }
 }
 
-/// The modifier keys held, as WPE's bits, with the primary button's if `pressed`.
-fn held<D: DataSource>(p: &Presenter<D>, pressed: bool) -> u32 {
+/// The modifier keys held, as WPE's bits.
+fn held<D: DataSource>(p: &Presenter<D>) -> u32 {
     let m = p.modifiers();
     bits(&[
         (m.ctrl, modifiers::CONTROL),
         (m.shift, modifiers::SHIFT),
         (m.alt, modifiers::ALT),
         (m.meta, modifiers::META),
-        (pressed, modifiers::BUTTON1),
     ])
+}
+
+/// The bit of WPE's button `button` (1 primary, 2 middle, 3 secondary).
+fn button_bit(button: u32) -> u32 {
+    match button {
+        1..=5 => modifiers::BUTTON1 << (button - 1),
+        _ => 0,
+    }
 }
 
 /// The bits whose flag is set.
@@ -378,7 +426,12 @@ impl Driven {
                     *held = None;
                 }
             }
-            p.brush.media.web_pixels.remove(&view);
+            if self.pressed.is_none() {
+                self.buttons = 0;
+            }
+            if p.brush.media.web_pixels.remove(&view).is_some() {
+                p.dirty = true;
+            }
         }
         for frame in &frames {
             let id = (frame.view, frame.key, frame.session);
@@ -394,6 +447,11 @@ impl Driven {
                         engine.show(shown.id, &frame.src, sandbox, self.documents);
                         (shown.src, shown.sandbox) = (frame.src.clone(), frame.sandbox.clone());
                         shown.document = self.documents;
+                        (shown.loaded, shown.drawn) = (false, None);
+                        // The old document's picture is not the new one's.
+                        if p.brush.media.web_pixels.remove(&frame.view).is_some() {
+                            p.dirty = true;
+                        }
                     }
                 }
                 None => {
@@ -413,6 +471,9 @@ impl Driven {
                         space: None,
                         scale: 0.,
                         picture: false,
+                        pictured: 0,
+                        loaded: false,
+                        drawn: None,
                         cursor: None,
                     });
                 }
@@ -505,18 +566,27 @@ impl Driven {
         let current = heard.document == shown.document;
         let (id, view, key, session) = (shown.id, shown.view, shown.key, shown.session);
         let said = match heard.kind {
-            told::LOAD if current => WebFrameHeard::Load,
+            told::LOAD if current => {
+                shown.loaded = true;
+                WebFrameHeard::Load
+            }
             told::MESSAGE if current => WebFrameHeard::Message(heard.text),
             told::CLOSE if current => WebFrameHeard::Close,
-            told::ERROR if current => WebFrameHeard::Error(heard.text),
-            told::FRAME => return shown.picture = true,
+            told::ERROR if current => {
+                shown.loaded = true;
+                WebFrameHeard::Error(heard.text)
+            }
+            told::FRAME => {
+                (shown.picture, shown.pictured) = (true, heard.document);
+                return;
+            }
             told::CURSOR => return shown.cursor = Some(heard.text),
-            told::GIVE_FOCUS => {
-                if self.keyboard == Some(id) {
-                    self.keyboard = None;
-                    if let Some(engine) = self.engine.as_mut() {
-                        engine.input(id, &Input::Focus(false));
-                    }
+            // Only a frame that still holds the keyboard gives it on: one
+            // that lost it while this was on its way moves no focus.
+            told::GIVE_FOCUS if self.keyboard == Some(id) => {
+                self.keyboard = None;
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.input(id, &Input::Focus(false));
                 }
                 WebFrameHeard::FocusLeft {
                     backward: heard.text == "previous",
@@ -537,8 +607,12 @@ impl Driven {
         let mut changed = false;
         for shown in self.shown.iter_mut().filter(|s| s.picture) {
             shown.picture = false;
-            let kept = p.brush.media.web_pixels.remove(&shown.view);
-            let mut kept = kept.filter(|k| k.key == shown.key).map(|k| k.paint);
+            // A picture of a document the frame no longer shows is taken, so
+            // the engine draws the next, and dropped.
+            let current = shown.pictured == shown.document;
+            let kept = (p.brush.media.web_pixels.remove(&shown.view)).filter(|_| current);
+            let mut kept = (kept.filter(|k| (k.key, k.session) == (shown.key, shown.session)))
+                .map(|k| k.paint);
             let previous = kept
                 .as_ref()
                 .and_then(|k| k.update)
@@ -563,7 +637,13 @@ impl Driven {
                 });
                 whole = true;
             }
+            if !current {
+                continue;
+            }
             if let (Taken::Copied(area), Some(paint)) = (taken, kept.as_mut()) {
+                if shown.loaded {
+                    shown.drawn = Some(std::time::Instant::now());
+                }
                 let previous = if whole { 0 } else { previous };
                 paint.update = Some(CanvasUpdate::changed(previous, area));
                 changed = true;
@@ -571,6 +651,7 @@ impl Driven {
             if let Some(paint) = kept {
                 let picture = WebPicture {
                     key: shown.key,
+                    session: shown.session,
                     paint,
                 };
                 p.brush.media.web_pixels.insert(shown.view, picture);
@@ -593,6 +674,11 @@ impl Driven {
             return None;
         }
         let hit = p.hit(x, y)?;
+        // An open painted select menu takes every press, and a page an open
+        // surface makes inert takes none.
+        if p.live_painted_menu().is_some() || p.focus_refusal(hit).is_some() {
+            return None;
+        }
         let shown = self
             .shown
             .iter()
@@ -613,49 +699,61 @@ impl Driven {
             return false;
         }
         let under = self.frame_at(p, at);
-        let modifiers = held(p, self.pressed.is_some() && kind != pointer::UP);
+        let bit = button_bit(button);
         match kind {
             pointer::DOWN => {
-                let Some((id, x, y)) = under else {
-                    // A press on the window's own drawing takes the keyboard back.
-                    self.focus(p, None);
-                    return false;
+                // A chord's next button goes to the frame its first went to.
+                let (id, x, y) = match (self.pressed, under) {
+                    (Some(id), _) => {
+                        let (x, y) = self.at(id, at);
+                        (id, x, y)
+                    }
+                    (None, Some(under)) => under,
+                    (None, None) => {
+                        // A press on the window's own drawing takes the keyboard back.
+                        self.focus(p, None);
+                        return false;
+                    }
                 };
-                self.focus(p, Some(id));
-                (self.pressed, self.button) = (Some(id), button);
-                let modifiers = modifiers | bits(&[(button == 1, modifiers::BUTTON1)]);
-                self.send(
-                    id,
-                    Input::Pointer {
-                        kind,
-                        x,
-                        y,
-                        button,
-                        clicks,
-                        modifiers,
-                    },
-                );
+                if self.pressed.is_none() {
+                    self.focus(p, Some(id));
+                }
+                (self.pressed, self.buttons) = (Some(id), self.buttons | bit);
+                let modifiers = held(p) | self.buttons;
+                let input = Input::Pointer {
+                    kind,
+                    x,
+                    y,
+                    button,
+                    clicks,
+                    modifiers,
+                };
+                self.send(id, input);
                 true
             }
             pointer::UP => {
-                let Some(id) = self.pressed.take() else {
+                let Some(id) = self.pressed else {
                     return false;
                 };
+                self.buttons &= !bit;
+                if self.buttons == 0 {
+                    self.pressed = None;
+                }
                 let (x, y) = self.at(id, at);
-                self.send(
-                    id,
-                    Input::Pointer {
-                        kind,
-                        x,
-                        y,
-                        button,
-                        clicks: 0,
-                        modifiers,
-                    },
-                );
+                let modifiers = held(p) | self.buttons;
+                let input = Input::Pointer {
+                    kind,
+                    x,
+                    y,
+                    button,
+                    clicks: 0,
+                    modifiers,
+                };
+                self.send(id, input);
                 true
             }
             _ => {
+                let modifiers = held(p) | self.buttons;
                 let over = under.map(|u| u.0);
                 if self.hovered != over && self.pressed.is_none() {
                     if let Some(left) = self.hovered.take() {
@@ -688,7 +786,7 @@ impl Driven {
         let Some((id, x, y)) = self.frame_at(p, at) else {
             return false;
         };
-        let modifiers = held(p, false);
+        let modifiers = held(p) | self.buttons;
         let (dx, dy) = (f64::from(dx), f64::from(dy));
         self.send(
             id,
@@ -726,7 +824,12 @@ impl Driven {
             modifiers: 0,
         };
         if let Some(id) = self.pressed.take() {
-            self.send(id, outside(pointer::UP, self.button));
+            for button in 1..=5 {
+                if self.buttons & button_bit(button) != 0 {
+                    self.buttons &= !button_bit(button);
+                    self.send(id, outside(pointer::UP, button));
+                }
+            }
             self.send(id, outside(pointer::LEAVE, 0));
             if self.hovered == Some(id) {
                 self.hovered = None;

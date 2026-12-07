@@ -1765,7 +1765,8 @@ Use `object-fit` for replaced media; distinguish text content from markup.
 drawing: painted content that overlaps the frame is hidden behind it. Linux shows
 an `iframe` in the system's WPE WebKit 2.54 or later and draws its picture as part
 of the app's own paint, on every display and headless; where WPE WebKit is not
-installed (Ubuntu and Fedora do not package it yet) the frame keeps its box and
+installed (Debian testing and unstable package it; Debian 13 has 2.48, and Ubuntu
+and Fedora do not package it yet) the frame keeps its box and
 draws nothing, and the journal says why.
 
 A hyphenated tag can address the app's native module: the bake checks the tag

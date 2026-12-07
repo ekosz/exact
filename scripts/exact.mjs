@@ -1477,7 +1477,7 @@ async function main(argv) {
     process.exit(web.status ?? 1);
   }
   if (process.platform === 'win32') { console.error(`exact ${verb} is macOS's; on Windows, bun exact.mjs windows --run in the app builds and opens it (--release for the build that ships)`); process.exit(2); }
-  if (process.platform !== 'darwin') { console.error(`exact ${verb} is macOS's; on Linux build the app's own executable (cargo build --profile host-dev -p ${name}-linux to drive it, --release to ship it)`); process.exit(2); }
+  if (process.platform !== 'darwin') { console.error(`exact ${verb} is macOS's; on Linux build the app's own executable (cargo build --profile host-dev -p ${name}-linux to drive it, --release to ship it; an app with an iframe ships libexact_web.so beside it, from cargo build --release -p exact-linux-web in Exact's checkout)`); process.exit(2); }
   if (outsideApp) {
     const { bringPlatform, namesPlatform } = await import('./app-shells.mjs'), manifest = outsideManifest;
     const named = namesPlatform(manifest, 'macos');

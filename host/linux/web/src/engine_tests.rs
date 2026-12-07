@@ -103,3 +103,22 @@ fn the_system_engine_shows_a_frame_and_bridges_its_messages() {
     assert_eq!(red, [255, 0, 0, 255], "the page's background, in RGBA");
     exact_web_destroy(1);
 }
+
+/// WebKit's bubblewrap is the one distributions build it to run, else the
+/// first on the path (NixOS, Guix, a custom prefix).
+#[test]
+fn bubblewrap_is_found_where_webkit_runs_it_then_on_the_path() {
+    let only = |files: &'static [&'static str]| {
+        move |p: &std::path::Path| files.iter().any(|f| p == std::path::Path::new(f))
+    };
+    let path = std::ffi::OsStr::new("/opt/bin:/run/current-system/sw/bin");
+    let usual = only(&["/usr/bin/bwrap", "/opt/bin/bwrap"]);
+    assert_eq!(bwrap(Some(path), usual), Some("/usr/bin/bwrap".into()));
+    let nix = only(&["/run/current-system/sw/bin/bwrap"]);
+    assert_eq!(
+        bwrap(Some(path), nix),
+        Some("/run/current-system/sw/bin/bwrap".into())
+    );
+    assert_eq!(bwrap(Some(path), only(&[])), None);
+    assert_eq!(bwrap(None, only(&[])), None);
+}

@@ -108,9 +108,11 @@ impl Default for Media {
     }
 }
 
-/// A frame's picture, for the frame of allocation `key`.
+/// A frame's picture, for the frame of allocation `key` in the runner's
+/// `session`: a replaced runner's frame of the same allocation is another.
 pub(crate) struct WebPicture {
     pub(crate) key: exact_kernel::NodeKey,
+    pub(crate) session: u64,
     pub(crate) paint: crate::canvas2d::CanvasPaint,
 }
 
@@ -565,7 +567,8 @@ impl Painter {
         }
         // A frame whose picture the presenter took is drawn here, in its
         // content box under its clips and radius, as a 2D canvas's is.
-        let picture = (self.media.web_pixels.get(&node.id)).filter(|p| p.key == node.key);
+        let picture = (self.media.web_pixels.get(&node.id))
+            .filter(|p| p.key == node.key && p.session == self.native_session);
         if let Some(paint) = picture.map(|p| p.paint.clone()) {
             self.row_refuse();
             let clips = std::slice::from_ref(edge);

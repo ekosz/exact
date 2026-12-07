@@ -149,7 +149,6 @@ api! {
     g_signal_connect_data: unsafe extern "C" fn(Ptr, *const c_char, *const c_void, Ptr, Ptr, u32) -> u64;
     g_type_register_static: unsafe extern "C" fn(GType, *const c_char, *const GTypeInfo, u32) -> GType;
     g_type_query: unsafe extern "C" fn(GType, *mut GTypeQuery);
-    g_type_check_instance_is_a: unsafe extern "C" fn(Ptr, GType) -> gboolean;
     jsc_value_to_string: unsafe extern "C" fn(Ptr) -> *mut c_char;
     webkit_get_major_version: unsafe extern "C" fn() -> u32;
     webkit_get_minor_version: unsafe extern "C" fn() -> u32;
@@ -157,7 +156,6 @@ api! {
     wpe_display_get_type: unsafe extern "C" fn() -> GType;
     wpe_view_get_type: unsafe extern "C" fn() -> GType;
     wpe_toplevel_get_type: unsafe extern "C" fn() -> GType;
-    wpe_buffer_shm_get_type: unsafe extern "C" fn() -> GType;
     wpe_display_connect: unsafe extern "C" fn(Ptr, *mut *mut GError) -> gboolean;
     wpe_view_get_toplevel: unsafe extern "C" fn(Ptr) -> Ptr;
     wpe_view_resized: unsafe extern "C" fn(Ptr, i32, i32);
@@ -176,7 +174,6 @@ api! {
     wpe_buffer_get_width: unsafe extern "C" fn(Ptr) -> i32;
     wpe_buffer_get_height: unsafe extern "C" fn(Ptr) -> i32;
     wpe_buffer_import_to_pixels: unsafe extern "C" fn(Ptr, *mut *mut GError) -> Ptr;
-    wpe_buffer_shm_get_stride: unsafe extern "C" fn(Ptr) -> u32;
     wpe_event_pointer_button_new: unsafe extern "C" fn(u32, Ptr, u32, u32, u32, u32, f64, f64, u32) -> Ptr;
     wpe_event_pointer_move_new: unsafe extern "C" fn(u32, Ptr, u32, u32, u32, f64, f64, f64, f64) -> Ptr;
     wpe_event_scroll_new: unsafe extern "C" fn(Ptr, u32, u32, u32, f64, f64, gboolean, gboolean, f64, f64) -> Ptr;

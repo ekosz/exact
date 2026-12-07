@@ -1135,6 +1135,9 @@ pub fn run_headless<D: DataSource + Default>(
     if config.agent {
         return crate::agent::serve(&mut p, boot_ms, error.as_deref());
     }
+    // A one-shot picture waits for its frames' pages, as for its pictures.
+    #[cfg(target_os = "linux")]
+    p.wait_web_frames(Duration::from_secs(5));
     let t_paint = Instant::now();
     let frame = p.frame();
     let paint_ms = t_paint.elapsed().as_secs_f64() * 1000.0;
