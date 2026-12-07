@@ -20,7 +20,7 @@ use crate::canvas2d::{CanvasPaint, CanvasUpdate};
 use crate::paint::native::WebPicture;
 use crate::presenter::Presenter;
 use crate::web_engine::{self, modifiers, pointer, told, Engine, Input, Loader, Taken, Told};
-use exact_kernel::{NodeKey, NodeType, ViewId};
+use exact_kernel::{NodeKey, NodeType, PropId, ViewId};
 use exact_runner::DataSource;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -210,7 +210,14 @@ impl<D: DataSource> Presenter<D> {
             return true;
         }
         if driven.shown.is_empty() {
-            return !self.host.kernel().has_type(NodeType::WebView);
+            // No frame is to come unless the tree holds one the engine has
+            // yet to be given: a partitioned frame is refused, never shown.
+            let kernel = self.host.kernel();
+            let frames =
+                kernel.preorder_where(&kernel.roots(), |kind, _| kind == NodeType::WebView);
+            return (frames.into_iter())
+                .filter_map(|id| kernel.node(id))
+                .all(|n| n.props.str(PropId::Partition).is_some());
         }
         // A page draws a few pictures before its content: it is drawn once
         // a picture taken after it loaded is the last for a moment.
@@ -270,6 +277,13 @@ impl<D: DataSource> Presenter<D> {
         true
     }
 
+    /// Whether the pointer over `hit` reaches a frame there: an open painted
+    /// select menu takes every press, and a page an open surface makes inert
+    /// takes none.
+    fn reaches_frames(&mut self, hit: ViewId) -> bool {
+        self.live_painted_menu().is_none() && self.focus_refusal(hit).is_none()
+    }
+
     /// The cursor a guest under `(x, y)` asked for.
     pub(crate) fn web_cursor_at(&mut self, x: f32, y: f32) -> Option<exact_kernel::Cursor> {
         self.frames
@@ -277,6 +291,9 @@ impl<D: DataSource> Presenter<D> {
             .as_ref()
             .filter(|d| !d.shown.is_empty())?;
         let hit = self.hit(x, y)?;
+        if !self.reaches_frames(hit) {
+            return None;
+        }
         let driven = self.frames.driven.as_ref()?;
         let shown = driven.shown.iter().find(|s| s.view == hit)?;
         exact_kernel::Cursor::from_name(shown.cursor.as_deref()?)
@@ -565,17 +582,19 @@ impl Driven {
         };
         let current = heard.document == shown.document;
         let (id, view, key, session) = (shown.id, shown.view, shown.key, shown.session);
-        let said = match heard.kind {
-            told::LOAD if current => {
-                shown.loaded = true;
-                WebFrameHeard::Load
+        if current && matches!(heard.kind, told::LOAD | told::ERROR) {
+            shown.loaded = true;
+            // A page that draws nothing after it loads has drawn: the
+            // picture already taken of this document is its last.
+            if p.brush.media.web_pixels.contains_key(&view) {
+                shown.drawn = Some(std::time::Instant::now());
             }
+        }
+        let said = match heard.kind {
+            told::LOAD if current => WebFrameHeard::Load,
             told::MESSAGE if current => WebFrameHeard::Message(heard.text),
             told::CLOSE if current => WebFrameHeard::Close,
-            told::ERROR if current => {
-                shown.loaded = true;
-                WebFrameHeard::Error(heard.text)
-            }
+            told::ERROR if current => WebFrameHeard::Error(heard.text),
             told::FRAME => {
                 (shown.picture, shown.pictured) = (true, heard.document);
                 return;
@@ -674,9 +693,7 @@ impl Driven {
             return None;
         }
         let hit = p.hit(x, y)?;
-        // An open painted select menu takes every press, and a page an open
-        // surface makes inert takes none.
-        if p.live_painted_menu().is_some() || p.focus_refusal(hit).is_some() {
+        if !p.reaches_frames(hit) {
             return None;
         }
         let shown = self
@@ -735,6 +752,11 @@ impl Driven {
                 let Some(id) = self.pressed else {
                     return false;
                 };
+                // A button that went down on the window's own drawing is
+                // released there, whatever a frame holds.
+                if self.buttons & bit == 0 {
+                    return false;
+                }
                 self.buttons &= !bit;
                 if self.buttons == 0 {
                     self.pressed = None;

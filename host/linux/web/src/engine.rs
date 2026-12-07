@@ -618,6 +618,11 @@ fn serve(id: u32, again: bool) {
         if f.served.is_none() && wanted.0.is_none() {
             return None;
         }
+        // No wrapper is served whose bridge a guest could guess: the frame
+        // says why and stays as it was, so the next ask serves it.
+        let Some(token) = token() else {
+            return Some(Err(()));
+        };
         f.served = Some(wanted);
         // The host's number, which a guest served again keeps.
         f.served_document = f.document;
@@ -630,11 +635,6 @@ fn serve(id: u32, again: bool) {
             _ => None,
         };
         let suppress = refused.is_some() || again && f.channel.loaded();
-        // No wrapper is served whose bridge a guest could guess: the frame
-        // stays empty and says why.
-        let Some(token) = token() else {
-            return Some(Err(()));
-        };
         f.channel = Channel::new(f.channel.generation() + 1, token, suppress);
         f.bundled = matches!(f.source, Source::Page(_));
         let generation = f.channel.generation();
@@ -651,7 +651,7 @@ fn serve(id: u32, again: bool) {
     let (web, html, url, refused, served) = match load {
         Some(Some(Ok(load))) => load,
         Some(Some(Err(()))) => {
-            let line = "iframe: the system gave no random number for the frame's bridge, so it shows nothing";
+            let line = "iframe: the system gave no random number for the frame's bridge, so its document was not served";
             return emit(id, 0, LOG, line);
         }
         _ => return,
@@ -1145,15 +1145,12 @@ fn rendered(view: Ptr, buffer: Ptr, damage: &[WPERectangle]) {
         }
         let mut len = 0;
         let data = (api.g_bytes_get_data)(pixels, &mut len);
-        // `wpe_buffer_import_to_pixels` gives the rows packed, four bytes a
-        // pixel, whatever the buffer's own stride (WPEBufferSHM.cpp, 2.54).
-        let stride = width as usize * 4;
-        if len < stride * height as usize {
+        let Some(stride) = pixels::stride(len, width, height) else {
             let line = format!("iframe: a {width}x{height} picture came with {len} bytes");
             emit(id, 0, LOG, &line);
             shown(view, buffer);
             return;
-        }
+        };
         // No rectangle: all of it changed.
         let mut area = None;
         for r in damage {

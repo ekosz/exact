@@ -142,14 +142,15 @@ pub fn page_file(root: &std::path::Path, url: &str) -> Option<std::path::PathBuf
 /// `file`, a path [`page_file`] gave under `root`, with every link in it
 /// followed, if it is still inside its page tree and the tree inside
 /// `root`: a symbolic link under `assets/` or `deck/` that leads out of that
-/// tree is not served, nor is a tree that is itself a link out of `root`.
+/// tree is not served, nor is a tree that is itself a link out of `root` or
+/// to `root`, which would serve the files beside the trees.
 /// The module reads the path this returns, not `file`.
 pub fn contained(root: &std::path::Path, file: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = file.strip_prefix(root).ok()?.components().next()?;
     let root = root.canonicalize().ok()?;
     let tree = root.join(name).canonicalize().ok()?;
     let file = file.canonicalize().ok()?;
-    (tree.starts_with(&root) && file.starts_with(&tree)).then_some(file)
+    (tree != root && tree.starts_with(&root) && file.starts_with(&tree)).then_some(file)
 }
 
 fn percent_decode(segment: &str) -> Option<String> {

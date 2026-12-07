@@ -93,8 +93,8 @@ fn a_page_file_through_a_link_out_of_its_tree_is_not_served() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// A page tree that is itself a link out of the app's folder is not served,
-/// however its own files are laid out.
+/// A page tree that is itself a link out of the app's folder, or to the
+/// folder itself, is not served, however its own files are laid out.
 #[cfg(unix)]
 #[test]
 fn a_page_tree_that_links_out_of_the_root_is_not_served() {
@@ -106,6 +106,10 @@ fn a_page_tree_that_links_out_of_the_root_is_not_served() {
     std::fs::write(outside.join("index.html"), "out").unwrap();
     std::os::unix::fs::symlink(&outside, root.join("deck")).unwrap();
     let file = page_file(&root, "exact-app://app/deck/index.html").unwrap();
+    assert_eq!(contained(&root, &file), None);
+    std::fs::write(root.join("beside.txt"), "beside").unwrap();
+    std::os::unix::fs::symlink(".", root.join("assets")).unwrap();
+    let file = page_file(&root, "exact-app://app/assets/beside.txt").unwrap();
     assert_eq!(contained(&root, &file), None);
     std::fs::remove_dir_all(&base).unwrap();
 }

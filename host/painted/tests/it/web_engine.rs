@@ -749,11 +749,14 @@ const MENU: &str = r##"component App
 "##;
 
 /// A press on an open select menu over a frame is the menu's, not the
-/// guest's.
+/// guest's, and the guest's cursor does not show through the menu.
 #[test]
 fn an_open_menu_over_a_frame_takes_the_press() {
     let (mut p, fake) = boot_with(MENU);
-    fake.calls();
+    let guest = frame_id(&fake.calls(), "https://example.com/");
+    fake.tell(guest, 0, told::CURSOR, "text");
+    p.web_turn(true);
+    assert_eq!(p.cursor_at(50., 60.), exact_kernel::Cursor::Text);
     assert!(
         p.web_pointer(pointer::DOWN, 50., 60., 1, 1),
         "the frame, menu closed"
@@ -766,6 +769,7 @@ fn an_open_menu_over_a_frame_takes_the_press() {
         !p.web_pointer(pointer::DOWN, 50., 60., 1, 1),
         "the open menu's"
     );
+    assert_ne!(p.cursor_at(50., 60.), exact_kernel::Cursor::Text);
     assert!(!fake
         .calls()
         .iter()
@@ -773,7 +777,8 @@ fn an_open_menu_over_a_frame_takes_the_press() {
 }
 
 /// Buttons held together are one capture, released one by one, and each
-/// event carries the buttons held, not the primary's for any.
+/// event carries the buttons held, not the primary's for any. A button that
+/// went down on the page is released there, whatever a frame holds.
 #[test]
 fn a_chord_of_buttons_is_one_capture_with_each_buttons_modifier() {
     let (mut p, fake) = boot_with(FOCUS);
@@ -791,6 +796,16 @@ fn a_chord_of_buttons_is_one_capture_with_each_buttons_modifier() {
     assert!(p.web_pointer(pointer::DOWN, 50., 140., 3, 1));
     p.web_pointer(pointer::MOVE, 55., 140., 0, 0);
     assert!(p.web_pointer(pointer::UP, 55., 140., 3, 0));
+    assert!(
+        !p.web_pointer(pointer::DOWN, 380., 380., 1, 1),
+        "the page's"
+    );
+    assert!(p.web_pointer(pointer::DOWN, 50., 140., 3, 1));
+    assert!(
+        !p.web_pointer(pointer::UP, 50., 140., 1, 0),
+        "the page's release"
+    );
+    assert!(p.web_pointer(pointer::UP, 50., 140., 3, 0));
     let seen: Vec<_> = (fake.calls().into_iter())
         .filter_map(|c| match c {
             Call::Input(
@@ -816,6 +831,8 @@ fn a_chord_of_buttons_is_one_capture_with_each_buttons_modifier() {
             (UP, 1, 0),
             (DOWN, 3, three),
             (MOVE, 0, three),
+            (UP, 3, 0),
+            (DOWN, 3, three),
             (UP, 3, 0),
         ]
     );
@@ -883,9 +900,30 @@ fn a_reload_shows_no_picture_of_the_old_session() {
 }
 
 /// A one-shot picture waits until each shown frame has drawn its page, and
-/// not at all when the engine is missing.
+/// not at all when the engine is missing, when a page drew its last picture
+/// before it loaded, or when every frame is partitioned and so refused.
 #[test]
 fn a_one_shot_picture_waits_for_its_frames() {
+    let soon = |p: &mut Presenter<()>| {
+        let started = std::time::Instant::now();
+        p.wait_web_frames(std::time::Duration::from_secs(5));
+        started.elapsed() < std::time::Duration::from_secs(1)
+    };
+    let (mut p, fake) = boot(1.);
+    fake.draw(1, (300, 100), [255, 0, 0, 255], [0, 0, 300, 100]);
+    p.web_turn(true);
+    fake.tell(1, 1, told::LOAD, "");
+    assert!(soon(&mut p), "drawn before its load");
+    assert!(red(&mut p, (100, 80)));
+
+    let (mut p, _) = boot_with(
+        r#"component App
+  view
+    iframe src="https://example.com/" partition="persist:a" width=300 height=100
+"#,
+    );
+    assert!(soon(&mut p), "only a refused frame");
+
     let plan = contract::compile(APP).unwrap();
     let (mut p, _) = Presenter::<()>::boot_with(
         &plan.encode(),
@@ -923,7 +961,5 @@ fn a_one_shot_picture_waits_for_its_frames() {
         true,
         false,
     );
-    let started = std::time::Instant::now();
-    p.wait_web_frames(std::time::Duration::from_secs(5));
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(soon(&mut p), "no engine");
 }
