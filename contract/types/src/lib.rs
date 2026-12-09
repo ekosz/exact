@@ -229,6 +229,10 @@ pub struct Shapes {
     /// An action or `fn` named like a standard function → what it is and
     /// where it is declared (`shadows`).
     pub shadows: BTreeMap<(String, String), (&'static str, Span)>,
+    /// Each `fn` named like a status call (`pending`, …), by its file's
+    /// source id and the name its author wrote: a call in that file of the
+    /// name is the compiler's, never it (`shadows`).
+    pub status_fns: BTreeMap<(u32, String), Span>,
     /// Shape name → how deep its values can nest (LLP 1090 D2), once every
     /// shape's fields are known.
     pub depths: BTreeMap<String, u32>,
@@ -751,7 +755,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             if !shapes.fns.contains_key(name) && strings::is_text_call(name, *span, scope, shapes) {
                 return strings::check_call(args, *span, scope, shapes);
             }
-            if let Some(t) = failure::check(name, args, *span, scope) {
+            if let Some(t) = failure::check(name, args, *span, scope, shapes) {
                 return t;
             }
             if records::is_record_call(name, shapes) {

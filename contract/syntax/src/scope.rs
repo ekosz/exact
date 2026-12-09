@@ -320,7 +320,13 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         r.scope.rename(Kind::Timeline, &mut t.name, t.span)?;
     }
     for f in fns {
+        // The authored name of a renamed `fn` is kept: one named like a
+        // status call is never what that call reaches, and its refusal says so.
+        let written = f.name.clone();
         r.scope.rename(Kind::Call, &mut f.name, f.span)?;
+        if f.name != written {
+            r.written.insert(f.span, written);
+        }
         r.params(&mut f.params)?;
         r.ty(&mut f.ret)?;
         let mark = r.bind(f.params.iter().map(|p| p.name.clone()));

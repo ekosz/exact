@@ -31,6 +31,7 @@ pub(super) fn check(
     args: &[Expr],
     span: Span,
     scope: &Scope,
+    shapes: &Shapes,
 ) -> Option<Result<Ty, TypeError>> {
     let (id, answer) = match name {
         "pending" => ("type-pending-argument", Ty::Bool),
@@ -47,12 +48,17 @@ pub(super) fn check(
     } else {
         "resource or mutation"
     };
+    let note = || super::shadows::intrinsic_note(name, span, shapes);
     let [Expr::Ident(target, tspan)] = args else {
-        return Some(err(id, format!("`{name}(x)` names one {what}"), span));
+        return Some(err(
+            id,
+            format!("`{name}(x)` names one {what}{}", note()),
+            span,
+        ));
     };
     Some(match scope.lookup(target) {
         Some((Ref::Resource(_), _)) => Ok(answer),
         Some((Ref::Mutation(_), _)) if name != "current" => Ok(answer),
-        _ => err(id, format!("`{target}` is not a {what}"), *tspan),
+        _ => err(id, format!("`{target}` is not a {what}{}", note()), *tspan),
     })
 }

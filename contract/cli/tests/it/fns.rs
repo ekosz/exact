@@ -193,6 +193,69 @@ fn a_refused_call_of_a_name_that_shadows_a_standard_function_says_so() {
     assert!(!e.message.contains("shadows"), "{e}");
 }
 
+/// A `fn` named like `pending`, `current`, `failed` or `failure` is never
+/// what an expression's call of the name reaches: the compiler's comes
+/// first. A refused call of one in the `fn`'s file says so; one beside a
+/// state of the name, or in a file that imports the `fn` under an alias,
+/// says nothing more.
+#[test]
+fn a_refused_call_of_a_status_intrinsic_names_the_fn_it_hides() {
+    let note = |name: &str, line: u32| {
+        format!(
+            "; `{name}` here is the compiler's `{name}(x)` (`contract vocab {name}`), which an expression's call of `{name}` reaches before your `fn {name}` at line {line}: rename the `fn` to call it"
+        )
+    };
+    for (name, id) in [
+        ("pending", "type-pending-argument"),
+        ("current", "type-current-argument"),
+        ("failed", "type-failed-argument"),
+        ("failure", "type-failure-argument"),
+    ] {
+        let value = if name == "failure" { "x" } else { "x > 1" };
+        let ret = if name == "failure" { "number" } else { "bool" };
+        let decl = format!("fn {name}(x: number): {ret} = {value}\n");
+        let src = format!(
+            "{decl}component App\n  state n = 2\n  derive m = {name}(n)\n  view\n    text \"m\"\n"
+        );
+        let e = contract::compile(&src).unwrap_err();
+        assert_eq!(e.id, id, "{e}");
+        assert!(e.message.ends_with(&note(name, 1)), "{e}");
+        let one = src.replace(&format!("{name}(n)"), &format!("{name}(1)"));
+        let e = contract::compile(&one).unwrap_err();
+        assert!(e.message.ends_with(&note(name, 1)), "{e}");
+        // Without the `fn`, and beside a state of the name, the refusal is as it was.
+        let state = src.replacen(&decl, "", 1);
+        let state = state.replace("state n = 2", &format!("state n = 2\n  state {name} = 0"));
+        let e = contract::compile(&state).unwrap_err();
+        assert_eq!(e.id, id, "{e}");
+        assert!(!e.message.contains("your `fn"), "{e}");
+    }
+    // Loading several files renames each `fn`; the note keeps its written
+    // name, and names the `fn` of the call's own file.
+    let dir = crate::scratch::Scratch::new(format!("exact-status-fn-{}", std::process::id()));
+    let app = dir.join("app.contract");
+    let refused = "  state n = 2\n  derive m = pending(n)\n";
+    let lib = format!(
+        "component Card\n{refused}  view\n    text \"c\"\nfn pending(x: number): bool = x > 1\n"
+    );
+    std::fs::write(dir.join("lib.contract"), lib).unwrap();
+    let root = "use Card from \"./lib.contract\"\nfn pending(x: number): bool = x > 1\ncomponent App\n  view\n    Card()\n";
+    std::fs::write(&app, root).unwrap();
+    let e = contract::compile_path(&app).unwrap_err();
+    assert_eq!(e.id, "type-pending-argument", "{e}");
+    assert!(e.message.ends_with(&note("pending", 6)), "{e}");
+    std::fs::write(
+        dir.join("util.contract"),
+        "fn pending(x: number): bool = x > 1\n",
+    )
+    .unwrap();
+    let root = format!("use pending as identity from \"./util.contract\"\ncomponent App\n{refused}  view\n    text \"m\"\n");
+    std::fs::write(&app, root).unwrap();
+    let e = contract::compile_path(&app).unwrap_err();
+    assert_eq!(e.id, "type-pending-argument", "{e}");
+    assert!(!e.message.contains("your `fn"), "{e}");
+}
+
 /// LLP 1088 D4 reads an initializer's call targets as `infer` resolves
 /// them: a roster call or a file `fn` that shares a state's name is not
 /// that state, and a state named like the roster call it starts from

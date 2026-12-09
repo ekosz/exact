@@ -18,7 +18,7 @@ pub struct NameSpans {
     /// Data source name in a resource or send, keyed by its construct.
     pub sources: BTreeMap<Span, Span>,
     /// The authored name scoping replaced with a program-unique name (module
-    /// source, style declaration, or `class=` arm), keyed by its construct.
+    /// source, style declaration, `class=` arm, or `fn`), keyed by its construct.
     pub written: BTreeMap<Span, String>,
     /// Authored view ranges for focused symbol lookups, keyed by control
     /// keyword, attribute name or positional expression span.

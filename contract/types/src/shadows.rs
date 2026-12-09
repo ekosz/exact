@@ -3,14 +3,20 @@
 //! to type says so (the euxy port's action `sortBy(key)` beside a `derive`
 //! calling the standard `sortBy(xs, f, "desc")`, refused as "`sortBy` takes
 //! at most 1 argument(s), given 3").
+//!
+//! The compiler's `pending(x)`, `current(x)`, `failed(x)` and `failure(x)`
+//! come before any `fn` in an expression's call of their names, so a `fn`
+//! named like one is never what such a call reaches. A refused call of one
+//! says that too.
 
 use crate::Shapes;
-use contract_syntax::File;
+use contract_syntax::{scope::STATUS_CALLS, File, Span};
 use exact_plan::Stdlib;
 
 /// Each action and `fn` named like a standard function, by (its component,
-/// empty for a `fn`; its name). An action prop (`action`, its arity
-/// inferred) refuses no call's arguments, so none is listed.
+/// empty for a `fn`; its name), and each `fn` named like one of
+/// [`STATUS_CALLS`]. An action prop (`action`, its arity inferred) refuses
+/// no call's arguments, so none is listed.
 pub(crate) fn declare(file: &File, shapes: &mut Shapes) {
     let actions = file.components.iter().flat_map(|c| {
         c.actions
@@ -22,6 +28,14 @@ pub(crate) fn declare(file: &File, shapes: &mut Shapes) {
         if Stdlib::from_name(name).is_some() {
             let key = (component.to_string(), name.clone());
             shapes.shadows.entry(key).or_insert((kind, span));
+        }
+    }
+    // By the name its author wrote: loading several files renames each `fn`.
+    for f in &file.fns {
+        let written = file.names.written.get(&f.span).unwrap_or(&f.name);
+        if STATUS_CALLS.contains(&written.as_str()) {
+            let key = (f.span.source_id, written.clone());
+            shapes.status_fns.entry(key).or_insert(f.span);
         }
     }
 }
@@ -54,6 +68,21 @@ pub(crate) fn note(name: &str, component: Option<&str>, shapes: &Shapes) -> Stri
     };
     format!(
         "; `{name}` here is your {kind} at line {}, which shadows the standard function `{name}` (`contract vocab {name}`): rename the {kind} to call the standard one",
+        at.line
+    )
+}
+
+/// What a refused call of the compiler's `name` (one of [`STATUS_CALLS`]) at
+/// `call` adds when the call's own file declares a `fn` by that name: the
+/// call is the compiler's, and that `fn` is reached by no expression's call
+/// of the name. A `fn` another file declares is left unsaid: an importer may
+/// call it by an alias.
+pub(crate) fn intrinsic_note(name: &str, call: Span, shapes: &Shapes) -> String {
+    let Some(at) = shapes.status_fns.get(&(call.source_id, name.to_string())) else {
+        return String::new();
+    };
+    format!(
+        "; `{name}` here is the compiler's `{name}(x)` (`contract vocab {name}`), which an expression's call of `{name}` reaches before your `fn {name}` at line {}: rename the `fn` to call it",
         at.line
     )
 }

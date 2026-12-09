@@ -620,6 +620,8 @@ component Cart
   A `fn` named like a standard function (`fn indexOf`) shadows it in every
   free call of the app, so a standard function added later never breaks an
   app that had the name first; an action or a host command keeps its own rule.
+  A call of `pending`, `current`, `failed` or `failure` in an expression is always
+  the compiler's: a `fn` of one of those names is never called by it.
   A method call (`xs.indexOf(x)`) is always the built-in: calling one whose name
   the file also declares is refused (`syntax-method-shadowed`).
 - Named arguments belong to component uses, record constructors,

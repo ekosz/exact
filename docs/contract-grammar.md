@@ -2066,8 +2066,10 @@ relationships enforced by the type checker, not user-declarable type parameters.
 Signatures are authored forms; localization's internal lowered signature differs.
 An app's `fn` of one of these names shadows it in every free call (`indexOf(xs, x)`), as
 a JavaScript function declared over a global does: a name the inventory gains later
-never breaks an app that declared it first. A method call (`xs.indexOf(x)`, `s.length`)
-is always the built-in, so a file that declares a `fn`, shape or action of that name and
+never breaks an app that declared it first. The intrinsics `pending`, `current`, `failed`
+and `failure` come first instead: an expression's call of one of those names is the
+compiler's, so a `fn pending` is never called by that name; a refused call in its file says so. A method call
+(`xs.indexOf(x)`, `s.length`) is always the built-in, so a file that declares a `fn`, shape or action of that name and
 also calls it as a method is refused (`syntax-method-shadowed`), since the call would
 otherwise reach the app's function, which TypeScript's method never does.
 
